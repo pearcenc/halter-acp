@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+umask 077
+export OMLX_BASE_URL="${OMLX_BASE_URL:-http://127.0.0.1:8000/v1}"
+export OMLX_MODEL="${OMLX_MODEL:-NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp}"
+export OMLX_ALTERNATIVES="${OMLX_ALTERNATIVES:-}"
+OMLX_API_KEY="$(/bin/cat "$HOME/.config/omlx/api-key")"
+: "${OMLX_API_KEY:?Missing oMLX key}"
+export OMLX_API_KEY
+exec "$HOME/.local/bin/halter-acp" "$@"

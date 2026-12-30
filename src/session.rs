@@ -1,0 +1,181 @@
+use super::*;
+use agent_client_protocol::v1::schema::{ContentChunk, SessionNotification, SessionUpdate};
+use halter::session::{SessionStore, SqliteSessionStore};
+use halter_protocol::{AssistantPart, SessionId, UserPart};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+
+fn state_path() -> anyhow::Result<PathBuf> {
+    let path = match env::var_os("HALTER_ACP_STATE") {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(env::var("HOME")?).join(".local/state/halter-acp"),
+    };
+    anyhow::ensure!(path.is_absolute(), "absolute state path required");
+    Ok(path)
+}
+
+fn state_dir() -> anyhow::Result<PathBuf> {
+    let path = state_path()?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&path)?;
+    anyhow::ensure!(
+        path.metadata()?.is_dir()
+            && std::os::unix::fs::MetadataExt::mode(&path.metadata()?) & 0o077 == 0,
+        "state directory must be private"
+    );
+    Ok(path)
+}
+
+fn instructions(cwd: &Path) -> anyhow::Result<SessionInit> {
+    let mut init = SessionInit {
+        working_dir: cwd.to_owned(),
+        ..Default::default()
+    }
+    .with_system_prompt(
+        env::var("HALTER_SYSTEM_PROMPT")
+            .unwrap_or_else(|_| halter::prompts::default_coding_agent_prompt().into()),
+    );
+    let file = cwd.join("AGENTS.md");
+    if file.try_exists()? {
+        let meta = file.symlink_metadata()?;
+        if meta.is_file() && meta.len() <= 65536 {
+            init = init.append_system_prompt(format!(
+                "Workspace instructions from AGENTS.md:\n{}",
+                std::fs::read_to_string(file)?
+            ));
+        }
+    }
+    Ok(init)
+}
+
+async fn check_session(
+    store: &SqliteSessionStore,
+    sid: &SessionId,
+    cwd: &Path,
+) -> Result<(), Error> {
+    let stored = store
+        .load_session(sid)
+        .await
+        .map_err(|_| Error::internal_error())?
+        .ok_or_else(|| acp::Error::resource_not_found(None))?;
+    if stored.blueprint.working_dir != cwd
+        || stored.blueprint.default_model.0
+            != env::var("OMLX_MODEL").map_err(|_| Error::internal_error())?
+    {
+        return Err(Error::invalid_params());
+    }
+    Ok(())
+}
+
+/// Discover controls without opening a runtime, resuming or replaying messages.
+pub async fn options(
+    req: acp::SessionOptionsRequest,
+) -> Result<Vec<acp::SessionConfigOption>, Error> {
+    if !req.cwd.is_absolute() || !req.cwd.is_dir() || !req.additional_directories.is_empty() {
+        return Err(Error::invalid_params());
+    }
+    let state = state_path().map_err(|_| Error::internal_error())?;
+    let sid = if let Some(id) = req.session_id {
+        let sid = SessionId::from(id.to_string());
+        let db = state.join("sessions.sqlite");
+        if !db.is_file() {
+            return Err(acp::Error::resource_not_found(None).into());
+        }
+        state_dir().map_err(|_| Error::internal_error())?;
+        let store = SqliteSessionStore::open(db).map_err(|_| Error::internal_error())?;
+        let cwd = req
+            .cwd
+            .canonicalize()
+            .map_err(|_| Error::invalid_params())?;
+        check_session(&store, &sid, &cwd).await?;
+        sid
+    } else {
+        SessionId::default()
+    };
+    Ok(model::Model::new(state, &sid.0)
+        .map_err(|_| Error::internal_error())?
+        .config())
+}
+
+pub async fn open(
+    cwd: PathBuf,
+    id: Option<String>,
+    peer: tools::Peer,
+    output: mpsc::Sender<String>,
+) -> anyhow::Result<Session> {
+    anyhow::ensure!(cwd.is_absolute() && cwd.is_dir(), "invalid workspace");
+    let cwd = cwd.canonicalize()?;
+    let state = state_dir()?;
+    let store = Arc::new(SqliteSessionStore::open(state.join("sessions.sqlite"))?);
+    let session_id = id.clone().map(SessionId::from).unwrap_or_default();
+    let selected = model::Model::new(state, &session_id.0)?;
+    let runtime = harness(output, &cwd, peer.clone(), store.clone(), &selected).await?;
+    let (handle, events) = if let Some(id) = id {
+        let sid = SessionId::from(id.clone());
+        check_session(&store, &sid, &cwd).await?;
+        let history = store.replay(&sid).await?;
+        let session = runtime.resume_session(&sid).await?;
+        for event in history {
+            let SessionEventPayload::MessageItem { message } = event.payload else {
+                continue;
+            };
+            let send =
+                |update| peer.send_notification(SessionNotification::new(id.clone(), update));
+            match message {
+                Message::User(user) if !user.is_harness() => {
+                    for part in user.parts {
+                        if let UserPart::Text { text } = part {
+                            send(SessionUpdate::UserMessageChunk(ContentChunk::new(
+                                text.into(),
+                            )))?;
+                        }
+                    }
+                }
+                Message::Assistant(reply) => {
+                    for part in reply.parts {
+                        if let AssistantPart::Text { text } = part {
+                            send(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                text.into(),
+                            )))?;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        session
+    } else {
+        let mut init = instructions(&cwd)?;
+        init.session_id = Some(session_id);
+        runtime.new_session(init).await?
+    };
+    Ok(Session {
+        handle,
+        events: Arc::new(Mutex::new(events)),
+        _runtime: runtime,
+        selected,
+    })
+}
+
+// SkillLoader follows SKILL.md files, so decline trees containing symlinks.
+pub fn skills(cwd: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let root = cwd.join(".agents/skills");
+    if !root.is_dir() || root.canonicalize()? != root {
+        return Ok(vec![]);
+    }
+    let mut dirs = vec![root.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                dirs.push(entry.path());
+            } else if !kind.is_file() {
+                return Ok(vec![]);
+            }
+        }
+    }
+    Ok(vec![root])
+}
