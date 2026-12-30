@@ -10,12 +10,12 @@ with oMLX on a MacBook Pro with an M5 Max and 128 GB of unified memory.
 
 ## Requirements
 
-- **The [pearcenc/halter fork on feat/chat-completions](https://github.com/pearcenc/halter/tree/feat/chat-completions) is required.**
-  It provides the embedded model registry, streaming Chat Completions with
-  tool calls and JSON extensions, and opt-in approval checks that block
-  execution when the permission hook fails. Cargo fetches the exact [tested revision](https://github.com/pearcenc/halter/commit/2556737fc053c1d498c1c302d6e46cc0953bcbc8)
-  (`2556737fc053c1d498c1c302d6e46cc0953bcbc8`) automatically. No sibling
-  checkout or Halter CLI is needed.
+- Cargo uses the [personal branch of pearcenc/halter](https://github.com/pearcenc/halter/tree/personal).
+  It combines [Chat Completions](https://github.com/pearcenc/halter/tree/feat/chat-completions-provider),
+  [embedded model registries](https://github.com/pearcenc/halter/tree/feat/model-registry)
+  and [tool approval checks](https://github.com/pearcenc/halter/tree/feat/sdk-tool-approvals).
+  The committed `Cargo.lock` selects the tested revision for `--locked`
+  builds. No sibling checkout or Halter CLI is needed.
 - Rust and Cargo, Git, and a running Paseo daemon. Tested with Rust 1.101
   and Paseo 0.21.2 on macOS.
 - An oMLX server with a model that supports streaming tool calls. Use the

@@ -7,11 +7,11 @@ edition = "2024"
 agent-client-protocol = { version = "5.10", features = ["stdio"] }
 anyhow = "1"
 futures = "0.3"
-halter = { git = "https://github.com/pearcenc/halter.git", rev = "2556737fc053c1d498c1c302d6e46cc0953bcbc8", features = ["sqlite"] }
-halter-providers = { git = "https://github.com/pearcenc/halter.git", rev = "2556737fc053c1d498c1c302d6e46cc0953bcbc8" }
+halter = { git = "https://github.com/pearcenc/halter.git", branch = "personal", features = ["sqlite"] }
+halter-providers = { git = "https://github.com/pearcenc/halter.git", branch = "personal" }
 tokio = { version = "1", features = ["full"] }
-halter-protocol = { git = "https://github.com/pearcenc/halter.git", rev = "2556737fc053c1d498c1c302d6e46cc0953bcbc8" }
+halter-protocol = { git = "https://github.com/pearcenc/halter.git", branch = "personal" }
 serde_json = "1"
 async-trait = "0.1"
 tokio-util = "0.7"
-halter-hooks = { git = "https://github.com/pearcenc/halter.git", rev = "2556737fc053c1d498c1c302d6e46cc0953bcbc8" }
+halter-hooks = { git = "https://github.com/pearcenc/halter.git", branch = "personal" }
