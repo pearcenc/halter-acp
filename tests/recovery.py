@@ -25,6 +25,11 @@ class Server(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.requests.append(body)
         reply = self.server.replies.pop(0) if self.server.replies else UNKNOWN
+        if reply == "crash":
+            # Stop only this fixture's child while the unchained replay is in flight.
+            self.server.crashed = True
+            self.server.child.kill()
+            return
         if isinstance(reply, dict):
             self.send_response(404)
             self.send_header("Content-Type", "application/json")
@@ -45,13 +50,20 @@ def client(env, server, cwd, sid=None):
     executable = sys.argv[1] if len(sys.argv) > 1 else "target/debug/halter-acp"
     with subprocess.Popen([executable], env=env, text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        server.child = proc
+        server.crashed = False
+
         def send(**data):
             print(json.dumps(dict(jsonrpc="2.0", **data)), file=proc.stdin, flush=True)
 
         def call(method, params):
             send(id=42, method=method, params=params)
             while True:
-                msg = json.loads(proc.stdout.readline())
+                line = proc.stdout.readline()
+                if not line:
+                    assert proc.wait(timeout=5) == -signal.SIGKILL
+                    return None
+                msg = json.loads(line)
                 if msg.get("method") == "session/request_permission":
                     assert msg["params"]["toolCall"]["rawInput"] == COMMAND
                     server.approvals += 1
@@ -68,7 +80,9 @@ def client(env, server, cwd, sid=None):
                 {"type": "text", "text": message}]})
             ids = [req.get("previous_response_id") for req in server.requests]
             assert ids == chain and not server.replies, (message, ids, response)
-            if failure:
+            if replies[-1] == "crash":
+                assert response is None
+            elif failure:
                 assert "error" in response, response
             else:
                 assert response["result"]["stopReason"] == "end_turn", response
@@ -84,7 +98,8 @@ def client(env, server, cwd, sid=None):
             yield sid, prompt
         finally:
             proc.stdin.close()
-            assert proc.wait(timeout=5) == 0
+            status = proc.wait(timeout=5)
+            assert status == 0 or (server.crashed and status == -signal.SIGKILL)
 
 
 def check_tool_pair(items):
@@ -109,13 +124,16 @@ def exercise(root, server):
         items = prompt("second", [EXPIRED, "answer"], ["resp_seed", None])
         assert [text(item) for item in items[-3:]] == ["first", "seed", "second"]
         # Lose the new ID between executing a real append and reporting its result.
-        items = prompt("write", ["append", EVICTED, "done"], ["resp_answer", "resp_append", None])
+        items = prompt("write", ["append", EVICTED, "crash"], ["resp_answer", "resp_append", None])
         check_tool_pair(items)
     with client(env, server, cwd, sid) as (_, prompt):
-        items = prompt("resume", [EXPIRED, "back"], ["resp_done", None])
+        items = prompt("resume", ["done"], [None])
         check_tool_pair(items)
         history = [text(item) for item in items if item.get("role") in ("user", "assistant")]
-        assert history == ["first", "seed", "second", "answer", "write", "done", "resume"]
+        assert history == ["first", "seed", "second", "answer", "write", "resume"]
+    with client(env, server, cwd, sid) as (_, prompt):
+        items = prompt("reload", [EXPIRED, "back"], ["resp_done", None])
+        check_tool_pair(items)
         # An unrelated 404 must leave the good chain in place.
         prompt("missing model", [UNKNOWN], ["resp_back"], failure=True)
         # Even a failed replay retires the rejected ID for subsequent attempts.

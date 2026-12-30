@@ -179,6 +179,8 @@ dummy credentials. They cover streaming, cancellation, tool permissions,
 workspace limits, model switching, session resume, option discovery,
 refusals, truncation and automatic compaction. The recovery fixture checks
 expired response IDs, retry and process restart with one approved file append.
+It also kills its test adapter during replay and checks that the next prompt
+receives its own reply after the session reopens.
 
 To test the installed Paseo provider against a loopback capture server,
 run `node tests/paseo-controls.mjs /absolute/path/to/generic-acp-agent.js`
