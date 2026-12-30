@@ -51,6 +51,9 @@ def run(proc):
                 return msg["result"], chunks
             assert msg["method"] == "session/update", msg
             update = msg["params"]["update"]
+            if update["sessionUpdate"] == "usage_update":
+                assert update["size"] == 262144 and update["used"] > 0
+                continue
             assert update["sessionUpdate"] == "agent_message_chunk"
             chunks.append(update["content"]["text"])
             if chunks == ["Hello"]:

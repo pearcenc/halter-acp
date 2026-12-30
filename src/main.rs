@@ -14,6 +14,8 @@ use std::{env, sync::Arc};
 use tokio::sync::mpsc;
 use tokio::sync::{Mutex, OnceCell};
 
+const CONTEXT_SIZE: u32 = 262_144;
+
 async fn harness(
     output: mpsc::Sender<String>,
     cwd: &std::path::Path,
@@ -45,7 +47,7 @@ async fn harness(
         provider_kind: ProviderKind::OpenAi,
         api_kind: ApiKind::OpenAiResponses,
         model,
-        max_input_tokens: Some(262144),
+        max_input_tokens: Some(CONTEXT_SIZE),
         max_output_tokens: Some(model::output_ceiling()),
         reasoning: None,
         tokens_per_minute: None,
@@ -70,7 +72,7 @@ struct Session {
     _runtime: Halter,
     selected: model::Model,
     handle: SessionHandle,
-    events: Arc<Mutex<SessionEventStream>>,
+    events: Arc<Mutex<session::Events>>,
 }
 
 #[tokio::main]
@@ -245,8 +247,13 @@ async fn main() -> anyhow::Result<()> {
                             ))?;
                             continue;
                         }
-                        event = events.next() => match event { Some(Ok(event)) => event, _ => break },
+                        event = events.stream.next() => match event { Some(Ok(event)) => event, _ => break },
                     };
+                    if events.record_context(&event.payload) {
+                        connection.send_notification(acp::SessionNotification::new(
+                            req.session_id.clone(), events.usage()
+                        ))?;
+                    }
                     // Resume can close an interrupted turn before accepting this
                     // prompt. Its cancellation belongs to the previous process.
                     if event.sequence() < submission.sequence {
