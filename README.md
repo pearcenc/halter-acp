@@ -7,7 +7,10 @@ runs tools in the workspace and streams the OpenAI Responses API from oMLX.
 
 Halter can chain requests using `previous_response_id`. The server may
 store prompts, tool results and replies. Check its retention settings
-before sending private workspace data.
+before sending private workspace data. When the server reports that the
+previous response is missing, Halter clears the saved ID and retries that
+request once with local history, including completed tool calls and results.
+This also works after loading a session from SQLite.
 
 Our setup serves **NemoChonk Nano 95B** (`NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp`)
 with oMLX on a MacBook Pro with an M5 Max and 128 GB of unified memory.
@@ -168,12 +171,16 @@ cargo build --locked
 python3 tests/smoke.py
 python3 tests/coding.py
 python3 tests/protocol.py
+python3 tests/recovery.py
 ```
 
 The Python tests start an ACP subprocess and a loopback HTTP server with
 dummy credentials. They cover streaming, cancellation, tool permissions,
 workspace limits, model switching, session resume, option discovery,
-refusals, truncation and automatic compaction.
+refusals, truncation and automatic compaction. The recovery fixture checks
+expired response IDs, retry and process restart with one approved file append.
+It also kills its test adapter during replay and checks that the next prompt
+receives its own reply after the session reopens.
 
 To test the installed Paseo provider against a loopback capture server,
 run `node tests/paseo-controls.mjs /absolute/path/to/generic-acp-agent.js`

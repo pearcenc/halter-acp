@@ -225,9 +225,9 @@ async fn main() -> anyhow::Result<()> {
                 return responder.respond_with_error(Error::invalid_params());
             }
             let mut chunks = chunks.clone().lock_owned().await;
-            if s.handle.submit(Message::user(text)).await.is_err() {
+            let Ok(submission) = s.handle.submit(Message::user(text)).await else {
                 return responder.respond_with_error(Error::internal_error());
-            }
+            };
             // Leave the ACP dispatcher available for session/cancel while inference runs.
             connection.clone().spawn(async move {
                 let mut stop_reason = acp::StopReason::EndTurn;
@@ -247,6 +247,11 @@ async fn main() -> anyhow::Result<()> {
                         }
                         event = events.next() => match event { Some(Ok(event)) => event, _ => break },
                     };
+                    // Resume can close an interrupted turn before accepting this
+                    // prompt. Its cancellation belongs to the previous process.
+                    if event.sequence() < submission.sequence {
+                        continue;
+                    }
                     match event.payload {
                         SessionEventPayload::MessageItem { message: Message::Assistant(reply) } => {
                             stop_reason = match reply.stop_reason {
