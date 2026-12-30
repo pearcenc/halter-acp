@@ -1,0 +1,18 @@
+[package]
+name = "halter-acp"
+version = "0.3.0"
+edition = "2024"
+
+[dependencies]
+agent-client-protocol = { version = "5.10", features = ["stdio"] }
+anyhow = "1"
+futures = "0.3"
+halter = { git = "https://github.com/pearcenc/halter.git", rev = "dc027711fdf6f533db515b5ce62da376514d7ab7", features = ["sqlite"] }
+halter-providers = { git = "https://github.com/pearcenc/halter.git", rev = "dc027711fdf6f533db515b5ce62da376514d7ab7" }
+tokio = { version = "1", features = ["full"] }
+halter-protocol = { git = "https://github.com/pearcenc/halter.git", rev = "dc027711fdf6f533db515b5ce62da376514d7ab7" }
+serde_json = "1"
+halter-config = { git = "https://github.com/pearcenc/halter.git", rev = "dc027711fdf6f533db515b5ce62da376514d7ab7" }
+async-trait = "0.1"
+tokio-util = "0.7"
+halter-hooks = { git = "https://github.com/pearcenc/halter.git", rev = "dc027711fdf6f533db515b5ce62da376514d7ab7" }
