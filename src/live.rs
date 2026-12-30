@@ -39,13 +39,13 @@ impl CompactionStrategy for PrivateSummary {
     }
 }
 
-pub struct LiveChat {
+pub struct LiveResponses {
     pub model: tokio::sync::watch::Receiver<std::sync::Arc<crate::model::Selection>>,
     pub output: Sender<String>,
 }
 
 #[async_trait]
-impl Provider for LiveChat {
+impl Provider for LiveResponses {
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
             max_output_tokens: crate::model::output_ceiling().into(),
@@ -60,6 +60,7 @@ impl Provider for LiveChat {
     ) -> anyhow::Result<BoxStream<'static, Result<StreamEvent, ProviderError>>> {
         let selected = self.model.borrow().clone();
         request.model.model = selected.model.clone();
+        request.model.reasoning = Some(selected.effort);
         request.model.max_output_tokens = Some(selected.max_tokens);
         let stream = selected.provider.stream(request, cancel.clone()).await?;
         if SUMMARIZING.try_with(|_| ()).is_ok() {

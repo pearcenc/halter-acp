@@ -8,6 +8,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from responses_fixture import Stream, text
+
 calls = {
     "cancel": ("write", {"path": "cancelled", "content": "never"}),
     "allow": ("write", {"path": "sample", "content": "abc"}),
@@ -25,34 +27,27 @@ class Server(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert request["model"] == "alternate"
+        assert request["max_output_tokens"] == 16384
         assert request["thinking_budget"] == 8192
-        assert request["max_tokens"] == 16384
-        assert request["chat_template_kwargs"]["reasoning_effort"] == "max"
-        messages = request["messages"]
-        assert "fixture-guidance" in messages[0]["content"]
-        assert "skill" in [t["function"]["name"] for t in request["tools"]]
+        assert request["reasoning"]["effort"] == "max"
+        messages = request["input"]
+        if "previous_response_id" not in request:
+            assert "fixture-guidance" in text(messages[0])
+        assert "skill" in [t["name"] for t in request["tools"]]
         last = messages[-1]
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.end_headers()
-
-        def emit(delta, reason=None):
-            data = json.dumps({"choices": [{"delta": delta, "finish_reason": reason}]})
-            self.wfile.write(f"data: {data}\n\n".encode())
-
-        if last["role"] == "user":
-            key = last["content"]
+        stream = Stream(self)
+        if last.get("role") == "user":
+            key = text(last)
             name, args = calls[key]
-            text = json.dumps(args)
-            emit({"tool_calls": [{"index": 0, "id": key, "type": "function",
-                                  "function": {"name": name, "arguments": text[:5]}}]})
-            emit({"tool_calls": [{"index": 0, "function": {"arguments": text[5:]}}]}, "tool_calls")
+            stream.response["id"] = "resp_" + key
+            stream.tool(key, name, json.dumps(args))
         else:
-            key = last["tool_call_id"]
-            assert messages[-2]["tool_calls"][0]["id"] == key
-            seen[key] = last["content"]
-            emit({"content": "complete"}, "stop")
-        self.wfile.write(b"data: [DONE]\n\n")
+            key = last["call_id"]
+            assert last["type"] == "function_call_output"
+            assert request["previous_response_id"] == "resp_" + key
+            seen[key] = last["output"]
+            stream.delta("complete")
+        stream.finish()
 
 
 def exercise(env, cwd, sid=None):

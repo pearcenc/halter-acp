@@ -941,7 +941,7 @@ dependencies = [
 [[package]]
 name = "halter"
 version = "0.11.0"
-source = "git+https://github.com/pearcenc/halter.git?branch=personal#d809226665edd5b362f9222b89c9b65b39940d69"
+source = "git+https://github.com/pearcenc/halter.git?branch=personal#ef63df582c32715e6173bfa13dc9a5e6724ccfd5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -973,12 +973,13 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
+ "url",
 ]
 
 [[package]]
 name = "halter-config"
 version = "0.11.0"
-source = "git+https://github.com/pearcenc/halter.git?branch=personal#d809226665edd5b362f9222b89c9b65b39940d69"
+source = "git+https://github.com/pearcenc/halter.git?branch=personal#ef63df582c32715e6173bfa13dc9a5e6724ccfd5"
 dependencies = [
  "anyhow",
  "halter-hooks",
@@ -996,7 +997,7 @@ dependencies = [
 [[package]]
 name = "halter-hooks"
 version = "0.11.0"
-source = "git+https://github.com/pearcenc/halter.git?branch=personal#d809226665edd5b362f9222b89c9b65b39940d69"
+source = "git+https://github.com/pearcenc/halter.git?branch=personal#ef63df582c32715e6173bfa13dc9a5e6724ccfd5"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1018,7 +1019,7 @@ dependencies = [
 [[package]]
 name = "halter-protocol"
 version = "0.11.0"
-source = "git+https://github.com/pearcenc/halter.git?branch=personal#d809226665edd5b362f9222b89c9b65b39940d69"
+source = "git+https://github.com/pearcenc/halter.git?branch=personal#ef63df582c32715e6173bfa13dc9a5e6724ccfd5"
 dependencies = [
  "bytes",
  "chrono",
@@ -1033,7 +1034,7 @@ dependencies = [
 [[package]]
 name = "halter-providers"
 version = "0.11.0"
-source = "git+https://github.com/pearcenc/halter.git?branch=personal#d809226665edd5b362f9222b89c9b65b39940d69"
+source = "git+https://github.com/pearcenc/halter.git?branch=personal#ef63df582c32715e6173bfa13dc9a5e6724ccfd5"
 dependencies = [
  "anyhow",
  "async-openai",
@@ -1060,7 +1061,7 @@ dependencies = [
 [[package]]
 name = "halter-runtime"
 version = "0.11.0"
-source = "git+https://github.com/pearcenc/halter.git?branch=personal#d809226665edd5b362f9222b89c9b65b39940d69"
+source = "git+https://github.com/pearcenc/halter.git?branch=personal#ef63df582c32715e6173bfa13dc9a5e6724ccfd5"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1087,7 +1088,7 @@ dependencies = [
 [[package]]
 name = "halter-session"
 version = "0.11.0"
-source = "git+https://github.com/pearcenc/halter.git?branch=personal#d809226665edd5b362f9222b89c9b65b39940d69"
+source = "git+https://github.com/pearcenc/halter.git?branch=personal#ef63df582c32715e6173bfa13dc9a5e6724ccfd5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1102,7 +1103,7 @@ dependencies = [
 [[package]]
 name = "halter-tools"
 version = "0.11.0"
-source = "git+https://github.com/pearcenc/halter.git?branch=personal#d809226665edd5b362f9222b89c9b65b39940d69"
+source = "git+https://github.com/pearcenc/halter.git?branch=personal#ef63df582c32715e6173bfa13dc9a5e6724ccfd5"
 dependencies = [
  "anyhow",
  "async-trait",

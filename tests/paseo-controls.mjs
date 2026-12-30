@@ -14,9 +14,16 @@ const requests = []
 const server = createServer(async (req, res) => {
   let data = ''
   for await (const part of req) data += part
-  requests.push(JSON.parse(data))
+  requests.push({path:req.url,body:JSON.parse(data)})
   res.writeHead(200, {'Content-Type':'text/event-stream'})
-  res.end('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+  const response = {id:'resp_'+Date.now(),created_at:0,model:'fixture',object:'response',output:[]}
+  const events = [
+    {type:'response.created',response:{...response,status:'in_progress'}},
+    {type:'response.output_text.delta',item_id:'msg_1',content_index:0,output_index:0,delta:'ok',logprobs:[]},
+    {type:'response.completed',response:{...response,status:'completed'}}
+  ]
+  events.forEach((e,sequence_number)=>res.write('data: '+JSON.stringify({...e,sequence_number})+'\n\n'))
+  res.end()
 })
 server.listen(0, '127.0.0.1')
 await once(server, 'listening')
@@ -25,23 +32,29 @@ const client = new GenericACPAgentClient({
   providerId:'halter', logger, command:[resolve(process.argv[3] || 'target/debug/halter-acp')],
   env:{
     HALTER_ACP_STATE:dir+'/state', OMLX_MODEL:'fixture', OMLX_API_KEY:'dummy',
-    OMLX_BASE_URL:'http://127.0.0.1:'+server.address().port+'/v1',
-    OMLX_EXTRA_BODY:JSON.stringify({chat_template_kwargs:{reasoning_effort:'max',flag:true},thinking_budget:123,max_tokens:456,temperature:0.2})
+    OMLX_BASE_URL:'http://127.0.0.1:'+server.address().port+'/v1/',
+    OMLX_EXTRA_BODY:JSON.stringify({chat_template_kwargs:{reasoning_effort:'max',flag:true},
+      thinking_budget:123,max_tokens:456,max_output_tokens:789,temperature:0.2})
   }
 })
 let session
 try {
   session = await client.createSession({provider:'acp',cwd,providerOptions:{supportsMcpServers:false}})
   async function check(effort, budget, cap) {
-    await session.run('test')
-    const body = requests.shift()
+    const result = await session.run('test')
+    assert.equal(result.finalText,'ok')
+    const {body,path} = requests.shift()
+    assert.equal(path,'/v1/responses')
     assert.equal(body.model,'fixture')
-    assert.equal(body.temperature,0.2)
-    assert.equal(body.chat_template_kwargs.flag,true)
-    assert.equal(body.chat_template_kwargs.reasoning_effort,effort)
+    assert.equal(body.stream,true)
+    assert.equal(body.reasoning.effort,effort)
+    assert.equal(body.max_output_tokens,cap)
     assert.equal(body.thinking_budget,budget)
-    assert.equal(body.max_tokens,cap)
-    console.log('Verified', effort, budget, cap)
+    assert.equal(body.max_tokens,undefined)
+    assert.equal(body.temperature,0.2)
+    assert.deepEqual(body.chat_template_kwargs,{flag:true})
+    assert.equal(body.messages,undefined)
+    console.log('Verified', path, effort, budget, cap)
   }
   await check('high',2048,8192)
   for (const [id, effort, budget, cap] of [

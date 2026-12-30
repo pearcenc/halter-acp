@@ -8,6 +8,8 @@ import threading
 import signal
 import tempfile
 
+from responses_fixture import Stream, text as message_text
+
 requests = Queue()
 release = threading.Event()
 first_chunk = threading.Event()
@@ -17,21 +19,17 @@ class Server(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         requests.put((self.path, self.headers.get("Authorization"), body))
-        if body["messages"][-1]["content"] == "wait":
+        if message_text(body["input"][-1]) == "wait":
             release.wait(10)
             return
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.end_headers()
-        for content, reason in [("Hello", None), (" world", None), ("", "stop")]:
-            choice = {"delta": {"content": content}, "finish_reason": reason}
-            data = json.dumps({"choices": [choice]})
-            self.wfile.write(f"data: {data}\n\n".encode())
-            if content == "Hello":
-                # The first ACP update must arrive before the second HTTP delta.
-                if not first_chunk.wait(4):
-                    return
-        self.wfile.write(b"data: [DONE]\n\n")
+        stream = Stream(self)
+        if message_text(body["input"][-1]) == "one":
+            stream.response["id"] = "resp_first"
+        stream.delta("Hello")
+        if not first_chunk.wait(4):
+            return
+        stream.delta(" world")
+        stream.finish()
 
 
 def run(proc):
@@ -67,19 +65,19 @@ def run(proc):
         send("session/prompt", {"sessionId": sid, "prompt": [
             {"type": "text", "text": text}]}, i)
         path, auth, body = requests.get(timeout=5)
-        assert path == "/v1/chat/completions" and auth == "Bearer dummy"
+        assert path == "/v1/responses" and auth == "Bearer dummy"
         assert body["model"] == "test" and body["stream"] is True
-        assert body["chat_template_kwargs"] == {"reasoning_effort": "high"}
-        assert body["max_tokens"] == 8192
-        assert body["thinking_budget"] == 2048 and "tools" in body
-        if i == 3: print("Tools", [t["function"]["name"] for t in body["tools"]])
-        messages = body["messages"]
-        assert messages[-1]["content"] == text, messages
+        assert body["reasoning"]["effort"] == "high"
+        assert body["max_output_tokens"] == 8192
+        assert body["thinking_budget"] == 2048
+        assert "tools" in body
+        messages = body["input"]
+        assert message_text(messages[-1]) == text
         if i == 3:
-            assert len(messages) == 2 and messages[0]["role"] == "system"
-            print("System prompt bytes:", len(messages[0]["content"].encode()))
+            assert len(messages) == 2 and messages[0]["role"] == "developer"
         if i == 4:
-            assert messages[-2] == {"role": "assistant", "content": "Hello world"}
+            assert len(messages) == 1
+            assert body["previous_response_id"] == "resp_first"
         if text == "wait":
             send("session/cancel", {"sessionId": sid})
             assert receive(i)[0]["stopReason"] == "cancelled"
