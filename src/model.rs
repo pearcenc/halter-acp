@@ -47,6 +47,15 @@ const PRESETS: [Preset; 4] = [
     },
 ];
 
+fn model_label(id: &str) -> &str {
+    match id {
+        "NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp" => "Mistral 5 Nano 95B/A7B · ablated · oQ4e",
+        "Qwen4-35B-A3B-6bit" => "Qwen4 35B/A3B · 6bit",
+        "Qwen4-35B-A3B-abliterated-MLX-43GB" => "Qwen4 35B/A3B · ablated · 43GB",
+        _ => id,
+    }
+}
+
 pub fn output_ceiling() -> u32 {
     PRESETS.iter().map(|p| p.max_tokens).max().unwrap()
 }
@@ -199,7 +208,7 @@ impl Model {
         let models = self
             .models
             .iter()
-            .map(|m| SessionConfigSelectOption::new(m.clone(), m.clone()))
+            .map(|m| SessionConfigSelectOption::new(m.clone(), model_label(m)))
             .collect::<Vec<_>>();
         let presets = PRESETS
             .iter()
