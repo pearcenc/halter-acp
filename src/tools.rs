@@ -84,7 +84,7 @@ pub fn permission_hook(peer: Peer) -> Hook {
         }
     });
     hook.timeout = Duration::from_secs(200);
-    hook
+    hook.with_block_on_failure(true)
 }
 
 pub fn completed(outcome: ToolExecutionOutcome) -> SessionUpdate {

@@ -12,9 +12,9 @@ with oMLX on a MacBook Pro with an M5 Max and 128 GB of unified memory.
 
 - **The [pearcenc/halter fork on feat/chat-completions](https://github.com/pearcenc/halter/tree/feat/chat-completions) is required.**
   It provides the embedded model registry, streaming Chat Completions with
-  tool calls and JSON extensions, and approval checks that block execution
-  when an SDK hook fails. Cargo fetches the exact [tested revision](https://github.com/pearcenc/halter/commit/dc027711fdf6f533db515b5ce62da376514d7ab7)
-  (`dc027711fdf6f533db515b5ce62da376514d7ab7`) automatically. No sibling
+  tool calls and JSON extensions, and opt-in approval checks that block
+  execution when the permission hook fails. Cargo fetches the exact [tested revision](https://github.com/pearcenc/halter/commit/2556737fc053c1d498c1c302d6e46cc0953bcbc8)
+  (`2556737fc053c1d498c1c302d6e46cc0953bcbc8`) automatically. No sibling
   checkout or Halter CLI is needed.
 - Rust and Cargo, Git, and a running Paseo daemon. Tested with Rust 1.101
   and Paseo 0.21.2 on macOS.
@@ -101,6 +101,12 @@ Mode budget selector has been removed. On loading a 0.2 session, an exact
 effort and budget match selects that preset. Other combinations use Balanced.
 Already running processes keep their old controls until relaunched.
 
+ACP clients can query `session/options` before starting or loading a
+session. Supply `cwd` and optionally `sessionId` to inspect restored
+settings without replaying history. On `session/new` and `session/load`,
+duplicate initial option IDs are rejected and unsupported selections are
+ignored. An explicit `session/set_config_option` rejects invalid choices.
+
 ## Permissions and context
 
 - Halter uses the stock coding prompt. A regular UTF-8 AGENTS.md up to
@@ -123,7 +129,10 @@ Already running processes keep their old controls until relaunched.
   text. The original prompt snapshot is retained on resume.
 - Live text comes from the provider stream. Halter commits its delta events
   after assembly, so the adapter ignores those copies. Reasoning deltas
-  remain private. Tool starts and results are sent as ACP updates.
+  and internal compaction messages remain private. Session replay skips
+  harness-authored user messages. Truncated and refused replies return
+  `max_tokens` and `refusal` respectively. Tool starts and results are
+  sent as ACP updates.
 
 ## Configuration
 
@@ -134,7 +143,8 @@ HALTER_SYSTEM_PROMPT replaces the base prompt.
 HALTER_ACP_STATE selects a private, absolute state directory.
 OMLX_EXTRA_BODY supplies additional JSON fields. Presets take precedence
 over the three settings in the table while preserving unrelated template
-options. Model, messages, stream, tools, tool_choice and n are reserved.
+options. Model, messages, stream, tools, tool_choice, n and max_completion_tokens
+are reserved.
 
 The adapter supports text prompts, one foreground turn at a time, and
 the coding tools above. It does not expose MCP, browser or PTY tools,
@@ -150,11 +160,13 @@ cargo test --locked
 cargo build --locked
 python3 tests/smoke.py
 python3 tests/coding.py
+python3 tests/protocol.py
 ```
 
 The Python tests start an ACP subprocess and a loopback HTTP server with
 dummy credentials. They cover streaming, cancellation, tool permissions,
-workspace limits, model switching and session resume.
+workspace limits, model switching, session resume, option discovery,
+refusals, truncation and automatic compaction.
 
 To test the installed Paseo provider against a loopback capture server,
 run `node tests/paseo-controls.mjs /absolute/path/to/generic-acp-agent.js`

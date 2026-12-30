@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 calls = {
+    "cancel": ("write", {"path": "cancelled", "content": "never"}),
     "allow": ("write", {"path": "sample", "content": "abc"}),
     "deny": ("write", {"path": "sample", "content": "oops"}),
     "shell": ("shell", {"command": "printf hello"}),
@@ -68,11 +69,16 @@ def exercise(env, cwd, sid=None):
         while True:
             msg = json.loads(proc.stdout.readline())
             if msg.get("method") == "session/request_permission":
-                assert key in ("allow", "deny", "edit", "shell", "blocked")
+                assert key in ("cancel", "allow", "deny", "edit", "shell", "blocked")
                 assert msg["params"]["toolCall"]["rawInput"] == calls[key][1]
                 permissions.append(key)
+                if key == "cancel":
+                    send(method="session/cancel", params={"sessionId": sid})
+                    continue
                 option = "deny" if key in ("deny", "blocked") else "allow"
                 send(id=msg["id"], result={"outcome": {"outcome": "selected", "optionId": option}})
+            elif msg.get("method") == "$/cancel_request":
+                assert key == "cancel"
             elif msg.get("method") == "session/update":
                 updates.append(msg["params"]["update"])
             else:
@@ -80,7 +86,10 @@ def exercise(env, cwd, sid=None):
                 if key:
                     assert len(permissions) == int(key not in ("outside", "read"))
                     states = [u.get("status") for u in updates if u["sessionUpdate"] == "tool_call_update"]
-                    assert states == ["failed" if key in ("deny", "blocked", "outside") else "completed"], (key, states)
+                    if key == "cancel":
+                        assert msg["result"]["stopReason"] == "cancelled"
+                    failed = key in ("deny", "blocked", "outside", "cancel")
+                    assert states == ["failed" if failed else "completed"], (key, states)
                 return msg["result"], updates
 
     try:
@@ -100,7 +109,7 @@ def exercise(env, cwd, sid=None):
             for name, value in [("reasoning_preset", "extended"),
                                 ("model", "alternate")]:
                 call("session/set_config_option", {"sessionId": sid, "configId": name, "value": value})
-            keys = ["allow", "deny", "shell", "blocked", "outside", "edit"]
+            keys = ["cancel", "allow", "deny", "shell", "blocked", "outside", "edit"]
         for key in keys:
             call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": key}]}, key)
         return sid
@@ -125,6 +134,7 @@ if __name__ == "__main__":
         env.pop("OMLX_EXTRA_BODY", None)
         sid = exercise(env, cwd)
         exercise(env, cwd, sid)
+        assert "cancel" not in seen and not (cwd / "cancelled").exists()
         assert "xyz" in seen["read"] and (cwd / "sample").read_text() == "xyz"
         assert "hello" in seen["shell"] and not (cwd / "forbidden").exists()
         assert "outside-marker" not in seen["outside"]

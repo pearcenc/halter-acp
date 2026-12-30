@@ -2,10 +2,42 @@
 //! Mirror live text from the provider stream for this single-session agent.
 use async_trait::async_trait;
 use futures::{StreamExt, stream::BoxStream};
-use halter_protocol::{ProviderCapabilities, ProviderError, ProviderRequest, StreamEvent};
+use halter::compaction::{
+    CompactionContext, CompactionEffects, CompactionStrategy, CompactionTrigger, ModelSummary,
+};
+use halter_protocol::{
+    ProviderCapabilities, ProviderError, ProviderRequest, SessionState, StreamEvent,
+};
 use halter_providers::Provider;
 use tokio::sync::mpsc::Sender;
 use tokio_util::sync::CancellationToken;
+
+// Scope suppression to the summary future. Dropping it (including on
+// cancellation) restores normal streaming for the next foreground call.
+tokio::task_local! {
+    static SUMMARIZING: ();
+}
+
+pub struct PrivateSummary;
+
+#[async_trait]
+impl CompactionStrategy for PrivateSummary {
+    fn needs_compaction(
+        &self,
+        state: &SessionState,
+        capabilities: &ProviderCapabilities,
+        trigger: CompactionTrigger<'_>,
+    ) -> bool {
+        ModelSummary.needs_compaction(state, capabilities, trigger)
+    }
+
+    async fn compact(
+        &self,
+        ctx: CompactionContext<'_>,
+    ) -> anyhow::Result<Option<CompactionEffects>> {
+        SUMMARIZING.scope((), ModelSummary.compact(ctx)).await
+    }
+}
 
 pub struct LiveChat {
     pub model: tokio::sync::watch::Receiver<std::sync::Arc<crate::model::Selection>>,
@@ -30,6 +62,9 @@ impl Provider for LiveChat {
         request.model.model = selected.model.clone();
         request.model.max_output_tokens = Some(selected.max_tokens);
         let stream = selected.provider.stream(request, cancel.clone()).await?;
+        if SUMMARIZING.try_with(|_| ()).is_ok() {
+            return Ok(stream);
+        }
         let output = self.output.clone();
         Ok(stream.then(move |event| {
             let output = output.clone();

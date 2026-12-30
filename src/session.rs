@@ -5,12 +5,17 @@ use halter_protocol::{AssistantPart, SessionId, UserPart};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-fn state_dir() -> anyhow::Result<PathBuf> {
+fn state_path() -> anyhow::Result<PathBuf> {
     let path = match env::var_os("HALTER_ACP_STATE") {
         Some(dir) => PathBuf::from(dir),
         None => PathBuf::from(env::var("HOME")?).join(".local/state/halter-acp"),
     };
     anyhow::ensure!(path.is_absolute(), "absolute state path required");
+    Ok(path)
+}
+
+fn state_dir() -> anyhow::Result<PathBuf> {
+    let path = state_path()?;
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -45,6 +50,55 @@ fn instructions(cwd: &Path) -> anyhow::Result<SessionInit> {
     Ok(init)
 }
 
+async fn check_session(
+    store: &SqliteSessionStore,
+    sid: &SessionId,
+    cwd: &Path,
+) -> Result<(), Error> {
+    let stored = store
+        .load_session(sid)
+        .await
+        .map_err(|_| Error::internal_error())?
+        .ok_or_else(|| acp::Error::resource_not_found(None))?;
+    if stored.blueprint.working_dir != cwd
+        || stored.blueprint.default_model.0
+            != env::var("OMLX_MODEL").map_err(|_| Error::internal_error())?
+    {
+        return Err(Error::invalid_params());
+    }
+    Ok(())
+}
+
+/// Discover controls without opening a runtime, resuming or replaying messages.
+pub async fn options(
+    req: acp::SessionOptionsRequest,
+) -> Result<Vec<acp::SessionConfigOption>, Error> {
+    if !req.cwd.is_absolute() || !req.cwd.is_dir() || !req.additional_directories.is_empty() {
+        return Err(Error::invalid_params());
+    }
+    let state = state_path().map_err(|_| Error::internal_error())?;
+    let sid = if let Some(id) = req.session_id {
+        let sid = SessionId::from(id.to_string());
+        let db = state.join("sessions.sqlite");
+        if !db.is_file() {
+            return Err(acp::Error::resource_not_found(None).into());
+        }
+        state_dir().map_err(|_| Error::internal_error())?;
+        let store = SqliteSessionStore::open(db).map_err(|_| Error::internal_error())?;
+        let cwd = req
+            .cwd
+            .canonicalize()
+            .map_err(|_| Error::invalid_params())?;
+        check_session(&store, &sid, &cwd).await?;
+        sid
+    } else {
+        SessionId::default()
+    };
+    Ok(model::Model::new(state, &sid.0)
+        .map_err(|_| Error::internal_error())?
+        .config())
+}
+
 pub async fn open(
     cwd: PathBuf,
     id: Option<String>,
@@ -60,15 +114,7 @@ pub async fn open(
     let runtime = harness(output, &cwd, peer.clone(), store.clone(), &selected).await?;
     let (handle, events) = if let Some(id) = id {
         let sid = SessionId::from(id.clone());
-        let stored = store
-            .load_session(&sid)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("unknown session"))?;
-        anyhow::ensure!(
-            stored.blueprint.working_dir == cwd
-                && stored.blueprint.default_model.0 == env::var("OMLX_MODEL")?,
-            "workspace or model mismatch"
-        );
+        check_session(&store, &sid, &cwd).await?;
         let history = store.replay(&sid).await?;
         let session = runtime.resume_session(&sid).await?;
         for event in history {
@@ -78,7 +124,7 @@ pub async fn open(
             let send =
                 |update| peer.send_notification(SessionNotification::new(id.clone(), update));
             match message {
-                Message::User(user) => {
+                Message::User(user) if !user.is_harness() => {
                     for part in user.parts {
                         if let UserPart::Text { text } = part {
                             send(SessionUpdate::UserMessageChunk(ContentChunk::new(

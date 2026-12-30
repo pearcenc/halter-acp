@@ -110,6 +110,11 @@ fn selection(extra: &Map<String, Value>, values: Choices) -> anyhow::Result<Arc<
     }))
 }
 
+pub fn unique_options(options: &[InitialSessionConfigOption]) -> bool {
+    let mut ids = std::collections::HashSet::new();
+    options.iter().all(|entry| ids.insert(&entry.config_id))
+}
+
 impl Model {
     pub fn new(state: PathBuf, id: &str) -> anyhow::Result<Self> {
         anyhow::ensure!(
@@ -190,24 +195,48 @@ impl Model {
         ]
     }
 
+    fn accepts(&self, id: &str, value: &str) -> bool {
+        match id {
+            "model" => self.models.iter().any(|model| model == value),
+            PRESET => PRESETS.iter().any(|preset| preset.id == value),
+            _ => false,
+        }
+    }
+
+    // Initial options are advisory. Apply supported choices together so
+    // a failed save cannot leave a partially changed configuration.
+    pub fn apply_initial(&self, options: Vec<InitialSessionConfigOption>) -> anyhow::Result<()> {
+        let mut values = self.current.borrow().values.clone();
+        for option in options {
+            if let SessionConfigOptionValue::ValueId { value } = option.value {
+                let id = option.config_id.to_string();
+                let value = value.to_string();
+                if self.accepts(&id, &value) {
+                    values.insert(id, value);
+                }
+            }
+        }
+        if values != self.current.borrow().values {
+            self.save(values)?;
+        }
+        Ok(())
+    }
+
     pub fn set(&self, id: &SessionConfigId, value: &SessionConfigOptionValue) -> bool {
         let SessionConfigOptionValue::ValueId { value } = value else {
             return false;
         };
-        self.update(&id.to_string(), value.to_string()).is_ok()
+        let id = id.to_string();
+        let value = value.to_string();
+        if !self.accepts(&id, &value) {
+            return false;
+        }
+        let mut values = self.current.borrow().values.clone();
+        values.insert(id, value);
+        self.save(values).is_ok()
     }
 
-    fn update(&self, id: &str, value: String) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            match id {
-                "model" => self.models.contains(&value),
-                PRESET => PRESETS.iter().any(|p| p.id == value),
-                _ => false,
-            },
-            "unknown option"
-        );
-        let mut values = self.current.borrow().values.clone();
-        values.insert(id.into(), value);
+    fn save(&self, values: Choices) -> anyhow::Result<()> {
         let next = selection(&self.extra, values)?;
         let tmp = self.file.with_extension("tmp");
         std::fs::write(&tmp, serde_json::to_vec(&next.values)?)?;
