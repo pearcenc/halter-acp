@@ -1,9 +1,55 @@
 use super::*;
 use agent_client_protocol::v1::schema::{ContentChunk, SessionNotification, SessionUpdate};
 use halter::session::{SessionStore, SqliteSessionStore};
-use halter_protocol::{AssistantPart, SessionId, UserPart};
+use halter_protocol::{AssistantPart, SessionId, TokenLedger, UserPart};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+
+pub struct Events {
+    pub stream: SessionEventStream,
+    ledger: TokenLedger,
+}
+
+impl Events {
+    fn new(stream: SessionEventStream) -> Self {
+        Self {
+            stream,
+            ledger: TokenLedger::default(),
+        }
+    }
+
+    pub fn usage(&self) -> SessionUpdate {
+        SessionUpdate::UsageUpdate(acp::UsageUpdate::new(
+            self.ledger.effective_tokens(),
+            CONTEXT_SIZE.into(),
+        ))
+    }
+
+    // Follow the ledger transitions in halter_protocol::fold without retaining
+    // another transcript. Recorded-only messages (e.g. summaries) are private.
+    pub fn record_context(&mut self, payload: &SessionEventPayload) -> bool {
+        let before = self.ledger.effective_tokens();
+        match payload {
+            SessionEventPayload::MessageItem { message } => self.ledger.record(message),
+            SessionEventPayload::ContextProjectionUpdated { request_tokens } => {
+                self.ledger.request_tokens = *request_tokens;
+            }
+            SessionEventPayload::ContextCompacted {
+                effects: Some(effects),
+                ..
+            }
+            | SessionEventPayload::ContextWindowRolledOver { effects, .. } => {
+                self.ledger
+                    .rebuild_context(&effects.compacted_prefix, &effects.messages);
+            }
+            SessionEventPayload::ContextRestored { effects, .. } => {
+                self.ledger = effects.token_ledger;
+            }
+            _ => return false,
+        }
+        before != self.ledger.effective_tokens()
+    }
+}
 
 fn state_path() -> anyhow::Result<PathBuf> {
     let path = match env::var_os("HALTER_ACP_STATE") {
@@ -116,8 +162,11 @@ pub async fn open(
         let sid = SessionId::from(id.clone());
         check_session(&store, &sid, &cwd).await?;
         let history = store.replay(&sid).await?;
-        let session = runtime.resume_session(&sid).await?;
+        let (handle, stream) = runtime.resume_session(&sid).await?;
+        // Replay the same transitions as live turns, but publish only the final count.
+        let mut events = Events::new(stream);
         for event in history {
+            events.record_context(&event.payload);
             let SessionEventPayload::MessageItem { message } = event.payload else {
                 continue;
             };
@@ -145,11 +194,13 @@ pub async fn open(
                 _ => {}
             }
         }
-        session
+        peer.send_notification(SessionNotification::new(id, events.usage()))?;
+        (handle, events)
     } else {
         let mut init = instructions(&cwd)?;
         init.session_id = Some(session_id);
-        runtime.new_session(init).await?
+        let (handle, stream) = runtime.new_session(init).await?;
+        (handle, Events::new(stream))
     };
     Ok(Session {
         handle,

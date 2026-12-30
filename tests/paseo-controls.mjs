@@ -11,6 +11,7 @@ const dir = mkdtempSync(tmpdir() + '/halter-paseo-')
 const cwd = dir + '/workspace'
 mkdirSync(cwd)
 const requests = []
+let inputTokens = 12000
 const server = createServer(async (req, res) => {
   let data = ''
   for await (const part of req) data += part
@@ -20,7 +21,10 @@ const server = createServer(async (req, res) => {
   const events = [
     {type:'response.created',response:{...response,status:'in_progress'}},
     {type:'response.output_text.delta',item_id:'msg_1',content_index:0,output_index:0,delta:'ok',logprobs:[]},
-    {type:'response.completed',response:{...response,status:'completed'}}
+    {type:'response.completed',response:{...response,status:'completed',usage:{
+      input_tokens:inputTokens, input_tokens_details:{cached_tokens:1000},
+      output_tokens:24, output_tokens_details:{reasoning_tokens:8}, total_tokens:inputTokens+24
+    }}}
   ]
   events.forEach((e,sequence_number)=>res.write('data: '+JSON.stringify({...e,sequence_number})+'\n\n'))
   res.end()
@@ -40,9 +44,17 @@ const client = new GenericACPAgentClient({
 let session
 try {
   session = await client.createSession({provider:'acp',cwd,providerOptions:{supportsMcpServers:false}})
+  const usage = []
+  session.subscribe(event => {
+    if (event.type === 'usage_updated') usage.push(event.usage)
+  })
   async function check(effort, budget, cap) {
+    usage.length = 0
     const result = await session.run('test')
     assert.equal(result.finalText,'ok')
+    assert.equal(usage.at(-1)?.contextWindowMaxTokens,262144)
+    assert.equal(usage.at(-1)?.contextWindowUsedTokens,inputTokens+24)
+    inputTokens += 100
     const {body,path} = requests.shift()
     assert.equal(path,'/v1/responses')
     assert.equal(body.model,'fixture')

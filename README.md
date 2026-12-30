@@ -140,6 +140,11 @@ ignored. An explicit `session/set_config_option` rejects invalid choices.
   harness-authored user messages. Truncated and refused replies return
   `max_tokens` and `refusal` respectively. Tool starts and results are
   sent as ACP updates.
+- Paseo’s context meter receives ACP `usage_update` events as the window
+  changes and one snapshot on session load. Halter uses the latest
+  provider count (input plus output) and estimates changes between
+  responses. Compaction replaces that count with an estimate of the new
+  window until the next provider report.
 
 ## Configuration
 

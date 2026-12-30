@@ -57,7 +57,12 @@ def client(env):
                     return msg["result"], updates
                 assert msg["method"] == "session/update"
                 update = msg["params"]["update"]
-                updates.append((update["sessionUpdate"], update["content"]["text"]))
+                if update["sessionUpdate"] == "usage_update":
+                    assert msg["params"]["sessionId"] == params["sessionId"]
+                    assert update["size"] == 262144 and update["used"] > 0
+                    updates.append(("usage_update", update["used"]))
+                else:
+                    updates.append((update["sessionUpdate"], update["content"]["text"]))
 
         try:
             init, _ = call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
@@ -101,16 +106,20 @@ def exercise(root, server):
             result, updates = call("session/prompt", {
                 "sessionId": sid, "prompt": [{"type": "text", "text": text}]})
             assert result["stopReason"] == reason, result
-            assert updates == expected, [kind for kind, _ in updates]
+            assert [u for u in updates if u[0] != "usage_update"] == expected
+            return [used for kind, used in updates if kind == "usage_update"]
 
         prompt("refuse", "refusal", [])
         assert server.requests == ["user"]
         prompt("truncate", "max_tokens", [("agent_message_chunk", "partial")])
         # Cross the 262144-token model's automatic compaction threshold.
         long_input = "x" * 450000
+        counts = []
         for _ in range(2):
-            prompt(long_input, "end_turn", [("agent_message_chunk", "answer")])
+            counts.extend(prompt(long_input, "end_turn", [("agent_message_chunk", "answer")]))
         assert server.compacted.is_set()
+        # No provider usage in this fixture. Estimates should drop at the rewrite.
+        assert max(counts) > 240000 and counts[-1] < 20000, counts
 
     with client(env) as call:
         saved = dict(params, sessionId=sid)
@@ -123,6 +132,7 @@ def exercise(root, server):
             {"configId": "model", "value": "alternate"},
             {"configId": "reasoning_preset", "type": "boolean", "value": False}]))
         assert choices(loaded) == {"model": "alternate", "reasoning_preset": "deep"}
+        assert history.pop() == ("usage_update", counts[-1])
         assert history[-4:] == [("user_message_chunk", long_input),
                                 ("agent_message_chunk", "answer")] * 2
         assert all("CHECKPOINT" not in text for _, text in history)
