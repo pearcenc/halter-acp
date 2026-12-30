@@ -25,7 +25,7 @@ async fn harness(
     let mut registry = ModelRegistry::new();
     registry.register_provider(
         "omlx".into(),
-        Arc::new(live::LiveChat {
+        Arc::new(live::LiveResponses {
             output,
             model: selected.subscribe(),
         }),
@@ -43,7 +43,7 @@ async fn harness(
         id: model.clone().into(),
         provider: "omlx".into(),
         provider_kind: ProviderKind::OpenAi,
-        api_kind: ApiKind::OpenAiChat,
+        api_kind: ApiKind::OpenAiResponses,
         model,
         max_input_tokens: Some(262144),
         max_output_tokens: Some(model::output_ceiling()),

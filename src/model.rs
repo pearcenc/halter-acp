@@ -1,5 +1,6 @@
 use agent_client_protocol::v1::schema::*;
-use halter_providers::ChatProvider;
+use halter_protocol::ReasoningEffort;
+use halter_providers::OpenAiProvider;
 use serde_json::{Map, Value, json};
 use std::{env, path::PathBuf, sync::Arc};
 use tokio::sync::watch;
@@ -71,7 +72,8 @@ type Choices = std::collections::BTreeMap<String, String>;
 
 pub struct Selection {
     pub model: String,
-    pub provider: ChatProvider,
+    pub provider: OpenAiProvider,
+    pub effort: ReasoningEffort,
     pub max_tokens: u32,
     values: Choices,
 }
@@ -83,28 +85,54 @@ pub struct Model {
     extra: Map<String, Value>,
 }
 
+// Halter appends /v1/responses. Accept the existing versioned oMLX URL.
+fn responses_root(base: &str) -> anyhow::Result<&str> {
+    let base = base.trim_end_matches('/');
+    let root = base.strip_suffix("/v1").unwrap_or(base);
+    let url = url::Url::parse(root)?;
+    let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    anyhow::ensure!(
+        (url.scheme() == "https" || (url.scheme() == "http" && loopback))
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "expected an HTTPS oMLX endpoint or HTTP loopback"
+    );
+    Ok(root)
+}
+
+fn extensions(mut body: Map<String, Value>, preset: &Preset) -> anyhow::Result<Map<String, Value>> {
+    // An explicit template effort takes precedence over reasoning.effort
+    // in oMLX. Remove it so the selected preset is authoritative.
+    if let Some(kwargs) = body.get_mut("chat_template_kwargs") {
+        let kwargs = kwargs
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("invalid chat template options"))?;
+        kwargs.remove("reasoning_effort");
+    }
+    body.insert("thinking_budget".into(), json!(preset.budget));
+    for field in ["reasoning_effort", "max_tokens", "max_output_tokens"] {
+        body.remove(field);
+    }
+    Ok(body)
+}
+
 fn selection(extra: &Map<String, Value>, values: Choices) -> anyhow::Result<Arc<Selection>> {
-    let mut body = extra.clone();
     let preset = PRESETS
         .iter()
         .find(|p| p.id == values[PRESET])
         .ok_or_else(|| anyhow::anyhow!("invalid preset"))?;
-    let kwargs = body
-        .entry("chat_template_kwargs")
-        .or_insert_with(|| json!({}));
-    anyhow::ensure!(kwargs.is_object(), "invalid chat template options");
-    kwargs["reasoning_effort"] = json!(preset.effort);
-    body.insert("thinking_budget".into(), json!(preset.budget));
-    // Halter encodes max_tokens from the resolved model, outside extra fields.
-    body.remove("max_tokens");
-    let provider = ChatProvider::new(
-        &env::var("OMLX_BASE_URL")?,
-        env::var("OMLX_API_KEY").ok(),
-        body,
-    )?;
+    let base = env::var("OMLX_BASE_URL")?;
+    let provider = OpenAiProvider::new(
+        env::var("OMLX_API_KEY").unwrap_or_default(),
+        responses_root(&base)?,
+    )?
+    .with_extra_body(extensions(extra.clone(), preset)?)?;
     Ok(Arc::new(Selection {
         model: values["model"].clone(),
         provider,
+        effort: serde_json::from_value(preset.effort.into())?,
         max_tokens: preset.max_tokens,
         values,
     }))
@@ -249,6 +277,33 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn responses_url_keeps_proxy_prefix_and_strips_one_version() {
+        for (base, root) in [
+            ("https://host/proxy/v1/", "https://host/proxy"),
+            ("http://localhost:8000/v1", "http://localhost:8000"),
+            ("http://[::1]:8000", "http://[::1]:8000"),
+        ] {
+            assert_eq!(responses_root(base).unwrap(), root);
+        }
+        for base in [
+            "http://example.com/v1",
+            "https://user@host/v1",
+            "https://host/v1?query",
+            "https://host/v1#fragment",
+        ] {
+            assert!(responses_root(base).is_err(), "{base}");
+        }
+    }
+
+    #[test]
+    fn invalid_template_options_fail_before_starting_a_session() {
+        let body = [("chat_template_kwargs".into(), json!(false))]
+            .into_iter()
+            .collect();
+        assert!(extensions(body, &BALANCED).is_err());
+    }
 
     #[test]
     fn migrates_matching_legacy_pairs_and_defaults_otherwise() {

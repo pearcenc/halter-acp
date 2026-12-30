@@ -3,7 +3,11 @@
 Run [Halter](https://github.com/pearcenc/halter) as a coding agent in
 [Paseo](https://paseo.sh/). Paseo starts one Rust process per session and
 speaks ACP v1 over standard input and output. The process embeds Halter,
-runs tools in the workspace and streams Chat Completions from oMLX.
+runs tools in the workspace and streams the OpenAI Responses API from oMLX.
+
+Halter can chain requests using `previous_response_id`. The server may
+store prompts, tool results and replies. Check its retention settings
+before sending private workspace data.
 
 Our setup serves **NemoChonk Nano 95B** (`NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp`)
 with oMLX on a MacBook Pro with an M5 Max and 128 GB of unified memory.
@@ -11,14 +15,14 @@ with oMLX on a MacBook Pro with an M5 Max and 128 GB of unified memory.
 ## Requirements
 
 - Cargo uses the [personal branch of pearcenc/halter](https://github.com/pearcenc/halter/tree/personal).
-  It combines [Chat Completions](https://github.com/pearcenc/halter/tree/feat/chat-completions-provider),
+  This adapter uses [Responses request extensions](https://github.com/pearcenc/halter/tree/feat/responses-extra-body),
   [embedded model registries](https://github.com/pearcenc/halter/tree/feat/model-registry)
   and [tool approval checks](https://github.com/pearcenc/halter/tree/feat/sdk-tool-approvals).
   The committed `Cargo.lock` selects the tested revision for `--locked`
   builds. No sibling checkout or Halter CLI is needed.
 - Rust and Cargo, Git, and a running Paseo daemon. Tested with Rust 1.101
   and Paseo 0.21.2 on macOS.
-- An oMLX server with a model that supports streaming tool calls. Use the
+- An oMLX server that supports streaming Responses and tool calls. Use the
   exact model ID returned by its `/v1/models` endpoint.
 
 ## Build and install
@@ -42,8 +46,8 @@ Merge the `halter` entry below into `agents.providers` in
 `~/.paseo/config.json`. Keep your existing providers. Replace
 `/Users/YOUR_NAME` with your absolute home directory. If oMLX runs on
 another Mac, replace the loopback URL with its HTTPS base URL, including
-`/v1` (for example, `https://mac.example.com:8999/v1`). The adapter appends
-`/chat/completions`.
+`/v1` (for example, `https://mac.example.com:8999/v1`). The adapter normalizes
+the base URL so Halter sends requests to `/v1/responses`.
 
 ```json
 {
@@ -87,7 +91,7 @@ Select **Thinking** in Paseo or pass `--thinking deep` to `paseo run --provider 
 Balanced is the default on all models. Each choice sets all three fields
 together for every inference request, including tool follow-ups.
 
-| Preset | `chat_template_kwargs.reasoning_effort` | `thinking_budget` | `max_tokens` |
+| Preset | `reasoning.effort` | `thinking_budget` | `max_output_tokens` |
 | --- | --- | ---: | ---: |
 | Fast | low | 512 | 4096 |
 | Balanced | high | 2048 | 8192 |
@@ -141,10 +145,13 @@ OMLX_ALTERNATIVES (comma separated) and optional OMLX_API_KEY. HTTPS is
 required outside loopback. Models share a 262144 token context setting.
 HALTER_SYSTEM_PROMPT replaces the base prompt.
 HALTER_ACP_STATE selects a private, absolute state directory.
-OMLX_EXTRA_BODY supplies additional JSON fields. Presets take precedence
-over the three settings in the table while preserving unrelated template
-options. Model, messages, stream, tools, tool_choice, n and max_completion_tokens
-are reserved.
+OMLX_EXTRA_BODY accepts a JSON object of extra request fields. For example,
+`{"temperature":0.2,"chat_template_kwargs":{"enable_thinking":true}}`
+preserves the template option while the preset sets effort and token limits.
+The adapter ignores legacy `max_tokens`, `reasoning_effort` (including the
+template field) and `max_output_tokens` overrides. Halter rejects overrides
+of protected fields such as `model`, `input`, `messages`, `tools`, `stream`,
+`store`, `reasoning` and `previous_response_id`.
 
 The adapter supports text prompts, one foreground turn at a time, and
 the coding tools above. It does not expose MCP, browser or PTY tools,

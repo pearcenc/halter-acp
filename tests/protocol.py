@@ -10,33 +10,31 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from responses_fixture import Stream, text
+
 
 class Server(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        last = body["messages"][-1]
-        text = last.get("content", "")
+        last = body["input"][-1]
+        prompt = text(last)
         self.server.requests.append(last["role"])
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.end_headers()
-
-        def emit(delta, reason=None):
-            data = json.dumps({"choices": [{"delta": delta, "finish_reason": reason}]})
-            self.wfile.write(f"data: {data}\n\n".encode())
-
-        if text == "refuse":
-            emit({"tool_calls": [{"index": 0, "id": "blocked", "type": "function",
-                                  "function": {"name": "read", "arguments": '{"path":"sample"}'}}]})
-            emit({"refusal": "declined"}, "stop")
-        elif text == "truncate":
-            emit({"content": "partial"}, "length")
-        elif text.startswith("You are performing a CONTEXT CHECKPOINT"):
+        stream = Stream(self)
+        if prompt == "refuse":
+            stream.tool('blocked', 'read', '{"path":"sample"}')
+            stream.send('response.refusal.delta', item_id=stream.mid, output_index=1,
+                        content_index=0, delta='declined')
+            stream.finish()
+        elif prompt == "truncate":
+            stream.delta("partial")
+            stream.finish("max_output_tokens")
+        elif prompt.startswith("You are performing a CONTEXT CHECKPOINT"):
             self.server.compacted.set()
-            emit({"content": "PRIVATE CHECKPOINT"}, "stop")
+            stream.delta("PRIVATE CHECKPOINT")
+            stream.finish()
         else:
-            emit({"content": "answer"}, "stop")
-        self.wfile.write(b"data: [DONE]\n\n")
+            stream.delta("answer")
+            stream.finish()
 
 
 @contextmanager
