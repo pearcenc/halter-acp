@@ -151,6 +151,10 @@ ignored. An explicit `session/set_config_option` rejects invalid choices.
 The executable reads OMLX_BASE_URL (including /v1), OMLX_MODEL, optional
 OMLX_ALTERNATIVES (comma separated) and optional OMLX_API_KEY. HTTPS is
 required outside loopback. Models share a 262144 token context setting.
+OMLX_STREAM_IDLE_SECS sets the maximum gap between streamed provider events.
+It defaults to 180 seconds for local inference queues and accepts values from
+1 through 3600 seconds. This overrides only the stream-idle timer; request
+setup and compaction retain Halter's standard timeouts.
 HALTER_SYSTEM_PROMPT replaces the base prompt.
 HALTER_ACP_STATE selects a private, absolute state directory.
 OMLX_EXTRA_BODY accepts a JSON object of extra request fields. For example,
