@@ -1,11 +1,18 @@
 use agent_client_protocol::v1::schema::*;
 use halter_protocol::ReasoningEffort;
-use halter_providers::OpenAiProvider;
+use halter_providers::{
+    DefaultProviderErrorClassifier, OpenAiProvider, ProviderTimeouts, ResiliencePolicy,
+    ResponsesOptions,
+};
 use serde_json::{Map, Value, json};
+use std::time::Duration;
 use std::{env, path::PathBuf, sync::Arc};
 use tokio::sync::watch;
 
 const PRESET: &str = "reasoning_preset";
+const STREAM_IDLE_ENV: &str = "OMLX_STREAM_IDLE_SECS";
+const DEFAULT_STREAM_IDLE_SECS: u64 = 180;
+const MAX_STREAM_IDLE_SECS: u64 = 3600;
 
 struct Preset {
     id: &'static str,
@@ -124,9 +131,14 @@ fn selection(extra: &Map<String, Value>, values: Choices) -> anyhow::Result<Arc<
         .find(|p| p.id == values[PRESET])
         .ok_or_else(|| anyhow::anyhow!("invalid preset"))?;
     let base = env::var("OMLX_BASE_URL")?;
-    let provider = OpenAiProvider::new(
+    let provider = OpenAiProvider::new_with_headers_and_resilience(
         env::var("OMLX_API_KEY").unwrap_or_default(),
         responses_root(&base)?,
+        &[],
+        None,
+        ResponsesOptions::default(),
+        local_resilience_policy()?,
+        Arc::new(DefaultProviderErrorClassifier),
     )?
     .with_extra_body(extensions(extra.clone(), preset)?)?;
     Ok(Arc::new(Selection {
@@ -136,6 +148,37 @@ fn selection(extra: &Map<String, Value>, values: Choices) -> anyhow::Result<Arc<
         max_tokens: preset.max_tokens,
         values,
     }))
+}
+
+fn local_resilience_policy() -> anyhow::Result<ResiliencePolicy> {
+    let configured = match env::var(STREAM_IDLE_ENV) {
+        Ok(value) => Some(value),
+        Err(env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
+    resilience_policy(configured.as_deref())
+}
+
+fn resilience_policy(configured_stream_idle: Option<&str>) -> anyhow::Result<ResiliencePolicy> {
+    let seconds = match configured_stream_idle {
+        Some(value) => value.parse::<u64>().map_err(|_| {
+            anyhow::anyhow!(
+                "{STREAM_IDLE_ENV} must be an integer between 1 and {MAX_STREAM_IDLE_SECS}"
+            )
+        })?,
+        None => DEFAULT_STREAM_IDLE_SECS,
+    };
+    anyhow::ensure!(
+        (1..=MAX_STREAM_IDLE_SECS).contains(&seconds),
+        "{STREAM_IDLE_ENV} must be between 1 and {MAX_STREAM_IDLE_SECS} seconds"
+    );
+    Ok(ResiliencePolicy {
+        timeouts: ProviderTimeouts {
+            stream_idle: Duration::from_secs(seconds),
+            ..ProviderTimeouts::default()
+        },
+        ..ResiliencePolicy::default()
+    })
 }
 
 pub fn unique_options(options: &[InitialSessionConfigOption]) -> bool {
@@ -303,6 +346,30 @@ mod tests {
             .into_iter()
             .collect();
         assert!(extensions(body, &BALANCED).is_err());
+    }
+
+    #[test]
+    fn local_provider_uses_a_longer_stream_idle_default() {
+        let policy = resilience_policy(None).unwrap();
+        assert_eq!(
+            policy.timeouts.stream_idle,
+            Duration::from_secs(DEFAULT_STREAM_IDLE_SECS)
+        );
+        assert_eq!(policy.timeouts.request, ProviderTimeouts::default().request);
+    }
+
+    #[test]
+    fn local_provider_accepts_a_configured_stream_idle_timeout() {
+        let policy = resilience_policy(Some("240")).unwrap();
+        assert_eq!(policy.timeouts.stream_idle, Duration::from_secs(240));
+    }
+
+    #[test]
+    fn local_provider_rejects_invalid_stream_idle_timeouts() {
+        for value in ["", "0", "3601", "not-a-number"] {
+            let error = resilience_policy(Some(value)).unwrap_err();
+            assert!(error.to_string().contains(STREAM_IDLE_ENV));
+        }
     }
 
     #[test]
