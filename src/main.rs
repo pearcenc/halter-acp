@@ -26,16 +26,17 @@ async fn harness(
     selected: &model::Model,
 ) -> anyhow::Result<Halter> {
     let model = env::var("OMLX_MODEL")?;
+    let settings = runtime_config::RuntimeConfig::from_env()?;
     let mut registry = ModelRegistry::new();
     registry.register_provider(
         "omlx".into(),
         Arc::new(live::LiveResponses {
             output,
             model: selected.subscribe(),
+            inspect_only: settings.inspect_only,
         }),
     );
     let mut config = HarnessConfig::default();
-    let settings = runtime_config::RuntimeConfig::from_env()?;
     settings.apply(&mut config);
     config.policy.allowed_read_roots = vec![cwd.to_owned()];
     config.policy.allowed_write_roots = vec![cwd.to_owned()];
@@ -237,6 +238,7 @@ async fn main() -> anyhow::Result<()> {
                 return responder.respond_with_error(Error::invalid_params());
             }
             let mut chunks = chunks.clone().lock_owned().await;
+            let timeouts = s.selected.provider_timeouts();
             let Ok(submission) = s.handle.submit(Message::user(text)).await else {
                 return responder.respond_with_error(Error::internal_error());
             };
@@ -295,7 +297,7 @@ async fn main() -> anyhow::Result<()> {
                             return responder.respond(acp::PromptResponse::new(acp::StopReason::Refusal));
                         }
                         SessionEventPayload::TurnFailed { error, retryable, .. } => {
-                            return responder.respond_with_error(diagnostics::turn_failed(&error, retryable));
+                            return responder.respond_with_error(diagnostics::turn_failed(&error, retryable, timeouts));
                         }
                         SessionEventPayload::InputRejected { .. } => {
                             return responder.respond_with_error(diagnostics::input_rejected());

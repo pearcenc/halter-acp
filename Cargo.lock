@@ -971,6 +971,7 @@ dependencies = [
  "halter-protocol",
  "halter-providers",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-util",
  "url",

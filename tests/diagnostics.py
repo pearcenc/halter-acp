@@ -37,7 +37,11 @@ class Server(BaseHTTPRequestHandler):
             return
 
         stream = Stream(self)
-        if prompt == "mutate then stall":
+        if prompt.startswith("provider timeout text "):
+            stream.delta("partial")
+            stream.send("error", code="server_error", param=None,
+                        message="stream idle timeout after " + prompt.split()[-1])
+        elif prompt == "mutate then stall":
             stream.tool("append-once", "shell", json.dumps(COMMAND))
             stream.finish()
         elif prompt == "stall" or last.get("type") == "function_call_output":
@@ -132,7 +136,12 @@ def exercise(root, server):
         assert unknown["data"]["timeoutSeconds"] is None
         recovered, _ = prompt("continue again")
         assert recovered["result"]["stopReason"] == "end_turn", recovered
-        assert len(server.requests) == 7, len(server.requests)
+        for duration in ("987654321s", "1s"):
+            spoofed = failure("provider timeout text " + duration, "turn_failed")
+            assert spoofed["data"]["timeoutSeconds"] is None
+            assert spoofed["data"]["fingerprint"] == "omlx:turn:turn_failed"
+            assert duration not in json.dumps(spoofed)
+        assert len(server.requests) == 9, len(server.requests)
         assert (cwd / "counter").read_text() == "marker"
 
 

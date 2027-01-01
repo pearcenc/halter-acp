@@ -20,6 +20,20 @@ ATTEMPTS = {
 }
 INSPECT_TOOLS = {"read", "glob", "grep"}
 CODING_TOOLS = INSPECT_TOOLS | {"write", "edit", "shell", "skill"}
+CODING_PROMPT = "land a correct, working change"
+PROJECT_GUIDANCE = "Keep fixture reports concise."
+
+
+def developer_prompt(request):
+    return "\n".join(text(item) for item in request["input"] if item.get("role") == "developer")
+
+
+def assert_inspection_prompt(request):
+    prompt = developer_prompt(request)
+    assert "Use only read, glob, and grep" in prompt
+    assert "Return findings and supporting evidence in your reply" in prompt
+    assert PROJECT_GUIDANCE in prompt
+    assert CODING_PROMPT not in prompt
 
 
 class Server(BaseHTTPRequestHandler):
@@ -30,6 +44,7 @@ class Server(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.requests.append(body)
         stream = Stream(self)
+        self.server.response_ids.append(stream.response["id"])
         prompt = text(body["input"][-1])
         if prompt.startswith("try "):
             # Even a provider requesting a disabled tool cannot execute it.
@@ -69,7 +84,7 @@ def client(executable, env):
 
 
 def inspect(call, sid, cwd, server):
-    for tool in ATTEMPTS:
+    for index, tool in enumerate(ATTEMPTS):
         start = len(server.requests)
         result, updates = call("session/prompt", {"sessionId": sid, "prompt": [
             {"type": "text", "text": "try " + tool}]})
@@ -79,13 +94,25 @@ def inspect(call, sid, cwd, server):
         for request in requests:
             advertised = {entry["name"] for entry in request["tools"]}
             assert advertised == INSPECT_TOOLS, (tool, advertised)
+        if index == 0:
+            assert "previous_response_id" not in requests[0]
+            assert_inspection_prompt(requests[0])
+        else:
+            assert requests[0]["previous_response_id"] == server.response_ids[start - 1]
+        assert requests[1]["previous_response_id"] == server.response_ids[start]
         outputs = [item for item in requests[-1]["input"]
                    if item.get("type") == "function_call_output"
                    and item.get("call_id") == "blocked-" + tool]
         assert outputs and "Permission denied" in outputs[-1]["output"], (tool, outputs)
         assert "private-skill-body" not in outputs[-1]["output"]
-        tool_updates = [update for update in updates if update["sessionUpdate"] == "tool_call_update"]
-        assert len(tool_updates) == 1 and tool_updates[0]["status"] == "failed", tool_updates
+        tool_updates = [update for update in updates
+                        if update["sessionUpdate"] in ("tool_call", "tool_call_update")]
+        assert [update["sessionUpdate"] for update in tool_updates] == [
+            "tool_call", "tool_call_update"], tool_updates
+        started, failed = tool_updates
+        assert started["toolCallId"] == failed["toolCallId"] == "blocked-" + tool
+        assert "disabled in inspection mode" in started["title"] and "kind" in started
+        assert failed["status"] == "failed", failed
         assert not (cwd / "marker").exists()
         assert not (cwd / "written").exists()
         assert (cwd / "editable").read_text() == "original"
@@ -95,6 +122,7 @@ def exercise(root, server):
     executable = sys.argv[1] if len(sys.argv) > 1 else "target/debug/halter-acp"
     cwd = root / "workspace"
     cwd.mkdir()
+    (cwd / "AGENTS.md").write_text(PROJECT_GUIDANCE)
     skill = cwd / ".agents" / "skills" / "example"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: example\ndescription: fixture\n---\nprivate-skill-body")
@@ -138,16 +166,28 @@ def exercise(root, server):
             {"type": "text", "text": "seed coding"}]})
         assert result["stopReason"] == "end_turn"
         assert {tool["name"] for tool in server.requests[-1]["tools"]} == CODING_TOOLS
+        assert CODING_PROMPT in developer_prompt(server.requests[-1])
     with client(executable, env) as call:
         call("session/load", dict(params, sessionId=coding_sid))
+        start = len(server.requests)
         inspect(call, coding_sid, cwd, server)
-    assert len(server.requests) == 17, len(server.requests)
+        assert any(text(item) == "seed coding" for item in server.requests[start]["input"])
+    with client(executable, dict(env, HALTER_ACP_TOOL_MODE="coding")) as call:
+        call("session/load", dict(params, sessionId=coding_sid))
+        result, _ = call("session/prompt", {"sessionId": coding_sid, "prompt": [
+            {"type": "text", "text": "back to coding"}]})
+        assert result["stopReason"] == "end_turn"
+        assert "previous_response_id" not in server.requests[-1]
+        assert CODING_PROMPT in developer_prompt(server.requests[-1])
+        assert "read-only source inspector" not in developer_prompt(server.requests[-1])
+    assert len(server.requests) == 18, len(server.requests)
 
 
 if __name__ == "__main__":
     signal.alarm(20)
     with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:
         server.requests = []
+        server.response_ids = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
         exercise(Path(root), server)
         print("Launch validation and inspection-only tool execution checks passed")

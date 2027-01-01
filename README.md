@@ -127,9 +127,11 @@ ignored. An explicit `session/set_config_option` rejects invalid choices.
   sensitive-path rules. Read, grep, glob and skill lookup run without
   confirmation. File contents and tool results can enter model requests.
 - Set `HALTER_ACP_TOOL_MODE=inspect` to enable only read, glob and grep.
-  Write, edit and shell are not registered, including when the provider requests
-  them anyway. Inspectors return findings in their reply; they cannot write a
-  report or invoke the Paseo CLI. The default `coding` mode keeps all six tools.
+  The model receives dedicated inspection instructions and returns findings in
+  its reply. The adapter reports denied calls in the timeline without a
+  permission prompt. Changing modes on session load starts a fresh provider
+  response chain with local history and instructions for the selected mode.
+  The default `coding` mode keeps all six tools.
   This limits the adapter's built-in tools; it is not an OS sandbox.
 - Write, edit and shell each request a single ACP permission. Rejection,
   cancellation, transport failure and a 180-second timeout deny the call.
@@ -183,7 +185,9 @@ does not attest to an external task ledger or its digest.
 
 ACP failures carry an allowlisted human-readable timeout cause and structured
 `error.data`: `provider`, `phase`, `class`, `timeoutSeconds`, `retryable`,
-`automaticRetry` and a stable `fingerprint`. Unrecognized errors remain generic;
+`automaticRetry` and a stable `fingerprint`. Timeout details come from
+Halter's runtime timers and are checked against the active provider policy.
+Unrecognized errors remain generic;
 raw provider error bodies, workspace paths and credentials are not forwarded.
 The fingerprint identifies a failure category, not a unique request.
 
