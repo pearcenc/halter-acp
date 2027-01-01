@@ -960,7 +960,7 @@ dependencies = [
 
 [[package]]
 name = "halter-acp"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -971,6 +971,7 @@ dependencies = [
  "halter-protocol",
  "halter-providers",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-util",
  "url",

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 pub type Peer = ConnectionTo<Client>;
 
-pub fn permission_hook(peer: Peer) -> Hook {
+pub fn permission_hook(peer: Peer, inspect_only: bool) -> Hook {
     let mut hook = Hook::callback(HookEventName::PreToolUse, move |input| {
         let peer = peer.clone();
         async move {
@@ -24,8 +24,30 @@ pub fn permission_hook(peer: Peer) -> Hook {
                 "grep" | "glob" => (ToolKind::Search, false),
                 "write" | "edit" => (ToolKind::Edit, true),
                 "shell" => (ToolKind::Execute, true),
-                _ => return deny(),
+                _ => (ToolKind::Other, false),
             };
+            // Hooks run before tool lookup. Announce the call so the runtime's
+            // subsequent failure update has a matching ID in the client.
+            if inspect_only && !matches!(name, "read" | "glob" | "grep") {
+                let title = match name {
+                    "write" => "Write disabled in inspection mode",
+                    "edit" => "Edit disabled in inspection mode",
+                    "shell" => "Shell disabled in inspection mode",
+                    "skill" => "Skill disabled in inspection mode",
+                    _ => "Tool disabled in inspection mode",
+                };
+                let call = ToolCall::new(id.to_owned(), title).kind(kind);
+                let _ = peer.send_notification(SessionNotification::new(
+                    sid.to_owned(),
+                    SessionUpdate::ToolCall(call),
+                ));
+                return HookResponse::block(
+                    "Permission denied. This tool is disabled in inspection mode. Use only read, glob, and grep.",
+                );
+            }
+            if kind == ToolKind::Other {
+                return deny();
+            }
             let title = format!(
                 "{} {}",
                 name,

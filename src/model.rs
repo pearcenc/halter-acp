@@ -1,8 +1,7 @@
 use agent_client_protocol::v1::schema::*;
 use halter_protocol::ReasoningEffort;
 use halter_providers::{
-    DefaultProviderErrorClassifier, OpenAiProvider, ProviderTimeouts, ResiliencePolicy,
-    ResponsesOptions,
+    OpenAiProvider, Provider, ProviderTimeouts, ResiliencePolicy, ResponsesOptions,
 };
 use serde_json::{Map, Value, json};
 use std::time::Duration;
@@ -147,7 +146,7 @@ fn selection(extra: &Map<String, Value>, values: Choices) -> anyhow::Result<Arc<
         None,
         ResponsesOptions::default(),
         local_resilience_policy()?,
-        Arc::new(DefaultProviderErrorClassifier),
+        Arc::new(crate::diagnostics::TimeoutOrigin),
     )?
     .with_extra_body(extensions(extra.clone(), preset)?)?;
     Ok(Arc::new(Selection {
@@ -245,6 +244,13 @@ impl Model {
     }
     pub fn subscribe(&self) -> watch::Receiver<Arc<Selection>> {
         self.current.subscribe()
+    }
+    pub fn provider_timeouts(&self) -> Option<ProviderTimeouts> {
+        self.current
+            .borrow()
+            .provider
+            .resilience_policy()
+            .map(|policy| policy.timeouts)
     }
     pub fn config(&self) -> Vec<SessionConfigOption> {
         let current = self.current.borrow();

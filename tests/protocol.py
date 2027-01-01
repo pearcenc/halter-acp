@@ -29,6 +29,7 @@ class Server(BaseHTTPRequestHandler):
             stream.delta("partial")
             stream.finish("max_output_tokens")
         elif prompt.startswith("You are performing a CONTEXT CHECKPOINT"):
+            assert body["max_output_tokens"] == 16384
             self.server.compacted.set()
             stream.delta("PRIVATE CHECKPOINT")
             stream.finish()
