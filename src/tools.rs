@@ -5,7 +5,7 @@ use std::time::Duration;
 
 pub type Peer = ConnectionTo<Client>;
 
-pub fn permission_hook(peer: Peer) -> Hook {
+pub fn permission_hook(peer: Peer, inspect_only: bool) -> Hook {
     let mut hook = Hook::callback(HookEventName::PreToolUse, move |input| {
         let peer = peer.clone();
         async move {
@@ -19,6 +19,11 @@ pub fn permission_hook(peer: Peer) -> Hook {
             ) else {
                 return deny();
             };
+            // Hooks run before tool lookup. Reject disabled calls here too, so
+            // an ACP auto-accept setting cannot turn inspection into execution.
+            if inspect_only && !matches!(name, "read" | "glob" | "grep") {
+                return deny();
+            }
             let (kind, ask) = match name {
                 "read" | "skill" => (ToolKind::Read, false),
                 "grep" | "glob" => (ToolKind::Search, false),

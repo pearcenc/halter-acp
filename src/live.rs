@@ -59,11 +59,16 @@ impl Provider for LiveResponses {
         cancel: CancellationToken,
     ) -> anyhow::Result<BoxStream<'static, Result<StreamEvent, ProviderError>>> {
         let selected = self.model.borrow().clone();
+        let summarizing = SUMMARIZING.try_with(|_| ()).is_ok();
         request.model.model = selected.model.clone();
         request.model.reasoning = Some(selected.effort);
-        request.model.max_output_tokens = Some(selected.max_tokens);
+        request.model.max_output_tokens = Some(if summarizing {
+            crate::model::output_ceiling()
+        } else {
+            selected.max_tokens
+        });
         let stream = selected.provider.stream(request, cancel.clone()).await?;
-        if SUMMARIZING.try_with(|_| ()).is_ok() {
+        if summarizing {
             return Ok(stream);
         }
         let output = self.output.clone();

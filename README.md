@@ -92,7 +92,9 @@ The first model request also tests the URL, key and model ID.
 
 Select **Thinking** in Paseo or pass `--thinking deep` to `paseo run --provider halter`.
 Balanced is the default on all models. Each choice sets all three fields
-together for every inference request, including tool follow-ups.
+together for foreground inference requests, including tool follow-ups.
+Private compaction requests use the full 16,384-token output ceiling so a
+smaller foreground preset cannot truncate the recovery checkpoint.
 
 | Preset | `reasoning.effort` | `thinking_budget` | `max_output_tokens` |
 | --- | --- | ---: | ---: |
@@ -124,6 +126,11 @@ ignored. An explicit `session/set_config_option` rejects invalid choices.
 - File tools are rooted in the canonical working directory with Halter’s
   sensitive-path rules. Read, grep, glob and skill lookup run without
   confirmation. File contents and tool results can enter model requests.
+- Set `HALTER_ACP_TOOL_MODE=inspect` to enable only read, glob and grep.
+  Write, edit and shell are not registered, including when the provider requests
+  them anyway. Inspectors return findings in their reply; they cannot write a
+  report or invoke the Paseo CLI. The default `coding` mode keeps all six tools.
+  This limits the adapter's built-in tools; it is not an OS sandbox.
 - Write, edit and shell each request a single ACP permission. Rejection,
   cancellation, transport failure and a 180-second timeout deny the call.
   Leave Auto Accept off to review each request. An approved shell command
@@ -146,6 +153,48 @@ ignored. An explicit `session/set_config_option` rejects invalid choices.
   responses. Compaction replaces that count with an estimate of the new
   window until the next provider report.
 
+### Earlier compaction and provenance
+
+The adapter compacts at 209,715 effective tokens (80% of its 262,144-token
+window), using Halter's existing checks between provider/tool phases. Set
+`HALTER_ACP_COMPACTION_THRESHOLD` to an integer from 32,768 through 242,144
+to choose another threshold. For example, `196608` selects 75%. The lower
+bound reserves room for a useful checkpoint; the upper bound retains Halter's
+normal request headroom. Invalid launch settings fail before a session or
+provider request is created. Changing the environment applies to newly started
+adapter processes, including processes that load an existing session.
+
+This is a token boundary, not proof that a coordinator has refreshed its
+external ledger. Keep durable notes current at milestones before reaching it.
+Large inputs or tool outputs can cross the threshold in one step. The context
+meter remains the full model window; it is not the compaction threshold.
+
+Successful context rewrites add `_meta.halter.compaction` to ACP usage updates:
+`count`, `eventSequence`, `kind`, `beforeTokens`, `afterTokens`,
+`eventSummaryBytes`, `retainedMessages` and `compactedPrefixItems`. These
+counters come from committed Halter events and are reconstructed on load.
+`eventSummaryBytes` measures the event's public summary description, not the
+private checkpoint. No checkpoint text or message contents enter this metadata.
+No-op compactions do not advance the success count. This provides adapter-side
+evidence; a client must expose the metadata to show it in normal status. It
+does not attest to an external task ledger or its digest.
+
+### Actionable failures
+
+ACP failures carry an allowlisted human-readable timeout cause and structured
+`error.data`: `provider`, `phase`, `class`, `timeoutSeconds`, `retryable`,
+`automaticRetry` and a stable `fingerprint`. Unrecognized errors remain generic;
+raw provider error bodies, workspace paths and credentials are not forwarded.
+The fingerprint identifies a failure category, not a unique request.
+
+`retryable` preserves Halter's classification. It does not prove that repeating
+the whole turn is safe: tools may already have completed. The adapter never
+automatically replays a failed ACP turn (`automaticRetry=false`); Halter keeps
+its existing bounded provider-request retry policy. Inspect completed tools
+before resuming, and escalate an identical recurring failure instead of blindly
+retrying it. Truncation remains ACP `max_tokens`; automatic continuation and
+distinct attention states require client support.
+
 ## Configuration
 
 The executable reads OMLX_BASE_URL (including /v1), OMLX_MODEL, optional
@@ -157,6 +206,8 @@ It defaults to 180 seconds for local inference queues and accepts values from
 setup and compaction retain Halter's standard timeouts.
 HALTER_SYSTEM_PROMPT replaces the base prompt.
 HALTER_ACP_STATE selects a private, absolute state directory.
+HALTER_ACP_COMPACTION_THRESHOLD controls automatic compaction, and
+HALTER_ACP_TOOL_MODE selects `coding` (default) or `inspect`, as described above.
 OMLX_EXTRA_BODY accepts a JSON object of extra request fields. For example,
 `{"temperature":0.2,"chat_template_kwargs":{"enable_thinking":true}}`
 preserves the template option while the preset sets effort and token limits.
@@ -181,6 +232,9 @@ python3 tests/smoke.py
 python3 tests/coding.py
 python3 tests/protocol.py
 python3 tests/recovery.py
+python3 tests/runtime_config.py
+python3 tests/diagnostics.py
+python3 tests/compaction_observability.py
 ```
 
 The Python tests start an ACP subprocess and a loopback HTTP server with
@@ -190,7 +244,13 @@ refusals, truncation and automatic compaction. The recovery fixture checks
 expired response IDs, retry and process restart with one approved file append.
 It also kills its test adapter during replay and checks that the next prompt
 receives its own reply after the session reopens.
+Additional fixtures verify fail-fast launch validation, inspection-only tool
+enforcement, sanitized idle-timeout diagnostics, recovery after a completed
+mutation without replaying it, and compaction metadata/privacy across reload.
 
 To test the installed Paseo provider against a loopback capture server,
 run `node tests/paseo-controls.mjs /absolute/path/to/generic-acp-agent.js`
+and `node tests/paseo-diagnostics.mjs /absolute/path/to/generic-acp-agent.js`
 after the debug build. The module is in Paseo's server agent providers.
+The diagnostics fixture verifies that Paseo preserves the safe error message
+and structured diagnostic data. These fixtures do not modify daemon state.

@@ -1,5 +1,7 @@
+mod diagnostics;
 mod live;
 mod model;
+mod runtime_config;
 mod session;
 mod tools;
 use agent_client_protocol::{Agent, Error, Stdio, v1::schema as acp};
@@ -33,9 +35,8 @@ async fn harness(
         }),
     );
     let mut config = HarnessConfig::default();
-    config.tools.enabled = ["read", "glob", "grep", "write", "edit", "shell"]
-        .map(String::from)
-        .to_vec();
+    let settings = runtime_config::RuntimeConfig::from_env()?;
+    settings.apply(&mut config);
     config.policy.allowed_read_roots = vec![cwd.to_owned()];
     config.policy.allowed_write_roots = vec![cwd.to_owned()];
     config.policy.shell.allow = vec!["*".into()];
@@ -53,7 +54,11 @@ async fn harness(
         tokens_per_minute: None,
     });
     let resources = halter::ResourceCompiler::from_config(&config)
-        .with_skill_roots(session::skills(cwd)?)
+        .with_skill_roots(if settings.inspect_only {
+            Vec::new()
+        } else {
+            session::skills(cwd)?
+        })
         .with_plugin_roots(Vec::new())
         .compile()
         .await?;
@@ -61,7 +66,10 @@ async fn harness(
         .with_compiled_resources(resources)
         .with_compaction(Arc::new(live::PrivateSummary))
         .with_session_store(store)
-        .with_plugin_hook("acp".into(), tools::permission_hook(peer))
+        .with_plugin_hook(
+            "acp".into(),
+            tools::permission_hook(peer, settings.inspect_only),
+        )
         .with_config(config)
         .with_model_registry(registry)
         .build()
@@ -81,6 +89,8 @@ async fn main() -> anyhow::Result<()> {
         println!("halter-acp {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    // Reject invalid launch settings before creating a session or contacting oMLX.
+    runtime_config::RuntimeConfig::from_env()?;
     let (output, chunks) = mpsc::channel(32);
     let chunks = Arc::new(Mutex::new(chunks));
     let resume_output = output.clone();
@@ -249,7 +259,7 @@ async fn main() -> anyhow::Result<()> {
                         }
                         event = events.stream.next() => match event { Some(Ok(event)) => event, _ => break },
                     };
-                    if events.record_context(&event.payload) {
+                    if events.record_context(&event) {
                         connection.send_notification(acp::SessionNotification::new(
                             req.session_id.clone(), events.usage()
                         ))?;
@@ -284,8 +294,12 @@ async fn main() -> anyhow::Result<()> {
                         SessionEventPayload::TurnFailed { refusal: Some(_), .. } => {
                             return responder.respond(acp::PromptResponse::new(acp::StopReason::Refusal));
                         }
-                        SessionEventPayload::TurnFailed { .. }
-                        | SessionEventPayload::InputRejected { .. } => break,
+                        SessionEventPayload::TurnFailed { error, retryable, .. } => {
+                            return responder.respond_with_error(diagnostics::turn_failed(&error, retryable));
+                        }
+                        SessionEventPayload::InputRejected { .. } => {
+                            return responder.respond_with_error(diagnostics::input_rejected());
+                        }
                         _ => {}
                     }
                 }

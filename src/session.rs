@@ -1,13 +1,16 @@
 use super::*;
 use agent_client_protocol::v1::schema::{ContentChunk, SessionNotification, SessionUpdate};
 use halter::session::{SessionStore, SqliteSessionStore};
-use halter_protocol::{AssistantPart, SessionId, TokenLedger, UserPart};
+use halter_protocol::{AssistantPart, SessionEvent, SessionId, TokenLedger, UserPart};
+use serde_json::{Value, json};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 pub struct Events {
     pub stream: SessionEventStream,
     ledger: TokenLedger,
+    compactions: u64,
+    last_compaction: Option<Value>,
 }
 
 impl Events {
@@ -15,39 +18,62 @@ impl Events {
         Self {
             stream,
             ledger: TokenLedger::default(),
+            compactions: 0,
+            last_compaction: None,
         }
     }
 
     pub fn usage(&self) -> SessionUpdate {
-        SessionUpdate::UsageUpdate(acp::UsageUpdate::new(
-            self.ledger.effective_tokens(),
-            CONTEXT_SIZE.into(),
-        ))
+        let mut usage = acp::UsageUpdate::new(self.ledger.effective_tokens(), CONTEXT_SIZE.into());
+        if let Some(compaction) = &self.last_compaction {
+            usage.meta = Some(serde_json::Map::from_iter([(
+                "halter".into(),
+                json!({"compaction": compaction}),
+            )]));
+        }
+        SessionUpdate::UsageUpdate(usage)
     }
 
     // Follow the ledger transitions in halter_protocol::fold without retaining
     // another transcript. Recorded-only messages (e.g. summaries) are private.
-    pub fn record_context(&mut self, payload: &SessionEventPayload) -> bool {
+    pub fn record_context(&mut self, event: &SessionEvent) -> bool {
         let before = self.ledger.effective_tokens();
-        match payload {
+        let mut compacted = false;
+        match &event.payload {
             SessionEventPayload::MessageItem { message } => self.ledger.record(message),
             SessionEventPayload::ContextProjectionUpdated { request_tokens } => {
                 self.ledger.request_tokens = *request_tokens;
             }
             SessionEventPayload::ContextCompacted {
+                summary,
                 effects: Some(effects),
-                ..
             }
-            | SessionEventPayload::ContextWindowRolledOver { effects, .. } => {
+            | SessionEventPayload::ContextWindowRolledOver { summary, effects } => {
                 self.ledger
                     .rebuild_context(&effects.compacted_prefix, &effects.messages);
+                self.compactions += 1;
+                self.last_compaction = Some(json!({
+                    "count": self.compactions,
+                    "eventSequence": event.sequence(),
+                    "kind": if matches!(event.payload, SessionEventPayload::ContextWindowRolledOver { .. }) {
+                        "rollover"
+                    } else {
+                        "compaction"
+                    },
+                    "beforeTokens": before,
+                    "afterTokens": self.ledger.effective_tokens(),
+                    "eventSummaryBytes": summary.len(),
+                    "retainedMessages": effects.messages.len(),
+                    "compactedPrefixItems": effects.compacted_prefix.len(),
+                }));
+                compacted = true;
             }
             SessionEventPayload::ContextRestored { effects, .. } => {
                 self.ledger = effects.token_ledger;
             }
             _ => return false,
         }
-        before != self.ledger.effective_tokens()
+        compacted || before != self.ledger.effective_tokens()
     }
 }
 
@@ -166,7 +192,7 @@ pub async fn open(
         // Replay the same transitions as live turns, but publish only the final count.
         let mut events = Events::new(stream);
         for event in history {
-            events.record_context(&event.payload);
+            events.record_context(&event);
             let SessionEventPayload::MessageItem { message } = event.payload else {
                 continue;
             };
@@ -229,4 +255,109 @@ pub fn skills(cwd: &Path) -> anyhow::Result<Vec<PathBuf>> {
         }
     }
     Ok(vec![root])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use halter_protocol::{CompactionEventEffects, Delivery, RestoredContext, Usage};
+
+    fn events() -> Events {
+        Events::new(Box::pin(futures::stream::empty()))
+    }
+
+    fn event(sequence: u64, payload: SessionEventPayload) -> SessionEvent {
+        SessionEvent::new_committed(SessionId::default(), sequence, Delivery::Lossless, payload)
+    }
+
+    fn effects() -> Box<CompactionEventEffects> {
+        Box::new(CompactionEventEffects {
+            messages: vec![Message::user("private retained message")],
+            compacted_prefix: vec![json!({"private": "native checkpoint"})],
+            usage: Usage::default(),
+        })
+    }
+
+    fn metadata(events: &Events) -> Value {
+        let SessionUpdate::UsageUpdate(usage) = events.usage() else {
+            panic!("usage update required");
+        };
+        serde_json::to_value(usage).unwrap()["_meta"]["halter"]["compaction"].clone()
+    }
+
+    #[test]
+    fn compaction_is_observable_even_if_the_token_count_is_unchanged() {
+        let mut events = events();
+        let effects = effects();
+        events
+            .ledger
+            .rebuild_context(&effects.compacted_prefix, &effects.messages);
+        let tokens = events.ledger.effective_tokens();
+        assert!(events.record_context(&event(
+            42,
+            SessionEventPayload::ContextCompacted {
+                summary: "private checkpoint".into(),
+                effects: Some(effects),
+            }
+        )));
+        assert_eq!(
+            metadata(&events),
+            json!({
+                "count": 1,
+                "eventSequence": 42,
+                "kind": "compaction",
+                "beforeTokens": tokens,
+                "afterTokens": tokens,
+                "eventSummaryBytes": 18,
+                "retainedMessages": 1,
+                "compactedPrefixItems": 1,
+            })
+        );
+        let serialized = serde_json::to_string(&events.usage()).unwrap();
+        for private in ["private", "native checkpoint", "retained message"] {
+            assert!(!serialized.contains(private));
+        }
+    }
+
+    #[test]
+    fn noop_and_restoration_do_not_claim_successful_compaction() {
+        let mut events = events();
+        assert!(!events.record_context(&event(
+            1,
+            SessionEventPayload::ContextCompacted {
+                summary: "nothing to compact".into(),
+                effects: None,
+            }
+        )));
+        assert_eq!(metadata(&events), Value::Null);
+        events.record_context(&event(
+            2,
+            SessionEventPayload::ContextWindowRolledOver {
+                summary: "private checkpoint".into(),
+                effects: effects(),
+            },
+        ));
+        let saved = metadata(&events);
+        assert_eq!(saved["kind"], "rollover");
+        assert_eq!(saved["count"], 1);
+        events.record_context(&event(
+            3,
+            SessionEventPayload::ContextCompacted {
+                summary: "nothing to compact".into(),
+                effects: None,
+            },
+        ));
+        events.record_context(&event(
+            4,
+            SessionEventPayload::ContextRestored {
+                reason: "failed compaction".into(),
+                effects: Box::new(RestoredContext {
+                    messages: vec![],
+                    compacted_prefix: vec![],
+                    token_ledger: TokenLedger::default(),
+                }),
+            },
+        ));
+        assert_eq!(metadata(&events), saved);
+    }
 }
